@@ -1,4 +1,5 @@
-// Launch Radar — fitted value, tested twice. A token-radar-01 entry (Node 22, standard library only).
+// Launch Radar — every value term fitted and tested held-out twice, token odds from the peers'
+// record, integrity strip, costed farm verdicts. A token-radar-01 entry (Node 22, stdlib only).
 //
 // The program reads the sealed snapshot from /input/snapshot.json (or --input <file|dir>), fits the
 // valuation and odds models in lib/model.ts to the snapshot's own priced protocols, validates them
@@ -69,7 +70,7 @@ function copyFiles(from: string, to: string): string[] {
 copyFiles(join(here, 'dashboard'), join(out, 'dashboard'));
 const shots = copyFiles(join(here, 'screenshots'), join(out, 'screenshots'));
 if (shots.length < 3) {
-  process.stderr.write(`launch radar: screenshots/ holds ${shots.length} image${shots.length === 1 ? '' : 's'}: hand in 3, the board, a detail view and a filtered view\n`);
+  process.stderr.write(`launch radar: screenshots/ holds ${shots.length} image${shots.length === 1 ? '' : 's'}: hand in 4, the board, a detail view, the farm book and the method view (1-board.png, 2-detail.png, 3-farmbook.png, 4-method.png)\n`);
   process.exit(1);
 }
 for (const name of shots) {
@@ -84,8 +85,10 @@ writeFileSync(join(out, 'dossier.json'), buildDossier(out, { text_max_bytes: TEX
 
 const c = radar.counts;
 const v = radar.valuation;
+const o = radar.odds_model;
 process.stdout.write(
-  `launch radar: ${c.scanned} protocols scanned, board ${c.board} rows (prime ${c.prime}, early ${c.early}), priced ${c.priced}, set aside ${c.aside}; lanes sum ${c.prime + c.early + c.priced + c.aside}\n` +
-    `launch radar: valuation log(mcap) = ${v.intercept_global.toFixed(3)} + ${v.slope_log_tvl.toFixed(3)}*log(TVL) + category offset, fitted on ${c.train_n} priced protocols; held-out RMSLE ${v.folds.map((f) => f.model.rmsle.toFixed(3)).join('/')} vs baseline ${v.folds.map((f) => f.baseline.rmsle.toFixed(3)).join('/')}; terms kept: ${v.retained_terms.length > 0 ? v.retained_terms.join(', ') : 'none'}; noise control ${v.noise.pass ? 'PASS' : 'FAIL'}\n` +
+  `launch radar: ${c.scanned} protocols scanned, board ${c.board} rows (watchlist ${c.tiers.watchlist}, off-list ${c.tiers.off_list}, early ${c.tiers.early}), priced ${c.priced}, set aside ${c.aside}; ledger sums ${c.board + c.priced + c.aside}\n` +
+    `launch radar: value model ${radar.model_version} on ${c.train_n} dated priced peers: miss x${v.loo.miss_x.toFixed(2)} leave-one-out, x${v.wf.miss_x.toFixed(2)} walk-forward (flat x${v.flat.loo_miss.toFixed(2)}/x${v.flat.wf_miss.toFixed(2)}); range coverage P25-P75 ${v.coverage.loo.inside2575_pct}%/${v.coverage.wf.inside2575_pct}%, P10-P90 ${v.coverage.loo.inside1090_pct}%/${v.coverage.wf.inside1090_pct}%; terms kept: ${v.ablation.filter((a) => a.kept && a.term !== 'flat').map((a) => a.term).join(', ') || 'none'}; noise control ${v.noise.pass ? 'PASS' : 'FAIL'}\n` +
+    `launch radar: token odds Brier ${o.tenfold.brier.toFixed(3)} ten-fold, ${o.wf.brier.toFixed(3)} walk-forward (base ${o.tenfold.base_brier.toFixed(3)}/${o.wf.base_brier.toFixed(3)}); verdicts FARM ${c.verdicts.farm} MARGINAL ${c.verdicts.marginal} SKIP ${c.verdicts.skip}; farm book net $${radar.farm_book.totals.net_usd.toFixed(2)} on $${radar.farm_book.totals.allocated_usd} allocated; seal ${radar.seal}\n` +
     `launch radar: wrote ${join(out, 'board.json')}, ${join(out, 'data.js')}, ${join(out, 'dashboard')}, ${join(out, 'screenshots')} (${shots.length} images) and ${join(out, 'dossier.json')}\n`,
 );
