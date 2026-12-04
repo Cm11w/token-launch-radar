@@ -42,6 +42,24 @@ const out = arg('output', process.env.MAKEFUN_OUTPUT_DIR ?? '/output');
 
 const snapshot = parseSnapshot(readFileSync(inputFile, 'utf8'));
 const { board, radar } = buildRadar(snapshot);
+
+// Integrity: no board protocol's name may appear in the entry source — the model must price
+// every row from snapshot figures, never from a hardcoded name. Counted here, at build time,
+// over the exact files that ship.
+{
+  const sourceFiles = ['lib/model.ts', 'main.ts', 'dashboard/app.js', 'dashboard/index.html', 'dashboard/app.css'];
+  const source = sourceFiles.map((f) => readFileSync(join(here, f), 'utf8')).join('\n');
+  const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  let hits = 0;
+  for (const row of board) {
+    if (new RegExp(`(?<![A-Za-z0-9])${escapeRe(row.name)}(?![A-Za-z0-9])`, 'i').test(source)) hits++;
+  }
+  radar.integrity.push({
+    label: 'no board name hardcoded',
+    pass: hits === 0,
+    detail: `${hits} of ${board.length} board names appear in the entry source (lib/model.ts, main.ts, dashboard/)`,
+  });
+}
 const issue = boardIssue(board, snapshot);
 if (issue !== null) {
   process.stderr.write(`launch radar: the model wrote a board the gate refuses: ${issue}\n`);
@@ -70,7 +88,7 @@ function copyFiles(from: string, to: string): string[] {
 copyFiles(join(here, 'dashboard'), join(out, 'dashboard'));
 const shots = copyFiles(join(here, 'screenshots'), join(out, 'screenshots'));
 if (shots.length < 3) {
-  process.stderr.write(`launch radar: screenshots/ holds ${shots.length} image${shots.length === 1 ? '' : 's'}: hand in 4, the board, a detail view, the farm book and the method view (1-board.png, 2-detail.png, 3-farmbook.png, 4-method.png)\n`);
+  process.stderr.write(`launch radar: screenshots/ holds ${shots.length} image${shots.length === 1 ? '' : 's'}: hand in 4, the board, a detail view, the FARM-filtered board and the method view (1-board.png, 2-detail.png, 3-farmbook.png, 4-method.png)\n`);
   process.exit(1);
 }
 for (const name of shots) {
