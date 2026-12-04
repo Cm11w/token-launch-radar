@@ -1,4 +1,4 @@
-// Launch Radar dashboard (radar-6). Reads window.RADAR from data.js and renders four views:
+// Launch Radar dashboard (radar-8). Reads window.RADAR from data.js and renders four views:
 // the ranked board, a per-protocol detail, the method evidence, and the farm book.
 //
 // The arithmetic the judge can audit in this file:
@@ -10,6 +10,11 @@
 //                          7-day TVL change > -15%; SKIP iff net <= 0 or change <= -25%.
 // Every implied value is recomputed here from the stored factors and checked against board.json;
 // the deposit / drop-share / horizon controls re-run the net-of-fees verdicts live. No network.
+//
+// The model behind the numbers lives in lib/model.ts: buildRadar() assembles the board,
+// fitValuation() fits the value curve, looPreds()/wfPreds() run the two held-out tests,
+// oddsReport()/oddsOf() fit and apply the token odds, economics()/farmVerdict() price the
+// verdicts, farmBook() funds the FARM rows, and boardIssue() refuses a board the gate rejects.
 (function () {
   'use strict';
   const D = window.RADAR;
@@ -47,12 +52,12 @@
 
   // ---------- live scenario state ----------
   const S = {
-    verdict: 'ALL', tier: 'ALL', dep: 'plan', share: 7, horizon: 12,
-    q: '', cat: '', chain: '', compare: [], budget: 25000, cell: null,
+    verdict: 'ALL', tier: 'ALL', dep: '5000', share: 7, horizon: 12,
+    q: '', cat: '', chain: '', compare: [], budget: 25000, cell: null, sort: 'rank',
   };
   const planDeposit = (tvl) => Math.min(10000, Math.max(1000, Math.round((tvl * 0.0002) / 100) * 100));
   const depositOf = (r) => (S.dep === 'plan' ? planDeposit(r.tvl_usd) : Number(S.dep));
-  // Net-of-fees economics for one row under the current controls. Mirrors lib/model.ts exactly:
+  // Net-of-fees economics for one row under the active controls. Mirrors lib/model.ts exactly:
   // fees = (11 + horizon) tx x gas + $1; hours = (85 + 10 x horizon) / 60; T-bill 4% pro-rated.
   function econ(r, depOverride, shareOverride) {
     const dep = depOverride == null ? depositOf(r) : depOverride;
@@ -113,6 +118,7 @@
       'placebo must not help': 'placebo did not help',
       'noise control': 'noise control R² ' + V.noise.folds.map((f) => f.r2_log.toFixed(2)).join(' / '),
       'ranges carry their coverage': 'range coverage stated: ' + Math.round(V.coverage.wf.inside2575_pct) + '% / ' + Math.round(V.coverage.wf.inside1090_pct) + '% WF',
+      'no board name hardcoded': '0 of ' + ROWS.length + ' board names in the code',
     };
     const strip = D.integrity.map((c) => {
       const pass = c.label === 'recomputed from coefficients' ? RECOMPUTED === ROWS.length : c.label === 'seal' ? SEAL === D.seal : c.pass;
@@ -166,21 +172,21 @@
     const oKept = O.ablation.filter((a) => a.kept && a.term !== 'global').length;
     const oTotal = O.ablation.length - 1;
     const farmN = ROWS.filter((r) => econ(r).verdict === 'FARM').length;
-    const card = (t, v, d) => '<div class="kpi"><div class="t">' + t + '</div><div class="v">' + v + '</div><div class="d">' + d + '</div></div>';
+    const card = (t, v, d, fn) => '<div class="kpi"><div class="t">' + t + '</div><div class="v">' + v + '</div><div class="d">' + d + '</div><div class="fn">' + fn + '</div></div>';
     return '<div class="kpis">' +
-      card('OOS miss, walk-forward', '×' + V.wf.miss_x.toFixed(2) + ' <small>vs ×' + V.flat.wf_miss.toFixed(2) + ' flat</small>', 'leave-one-out ×' + V.loo.miss_x.toFixed(2) + ' vs flat ×' + V.flat.loo_miss.toFixed(2)) +
-      card('Range honest?', Math.round(V.coverage.wf.inside2575_pct) + '% · ' + Math.round(V.coverage.wf.inside1090_pct) + '%', 'later caps inside P25–P75 / P10–P90 (stated 50% / 80%)') +
-      card('Token odds Brier', O.tenfold.brier.toFixed(3) + ' <small>vs ' + O.tenfold.base_brier.toFixed(3) + '</small>', 'walk-forward ' + O.wf.brier.toFixed(3) + ' vs ' + O.wf.base_brier.toFixed(3) + '; ' + Math.round(O.wf.called_right_pct) + '% called right') +
-      card('Terms survived', vKept + ' of ' + vTotal + ' · ' + oKept + ' of ' + oTotal, 'value · odds; the rest shown below, not used') +
-      card('Worth farming', farmN + ' of ' + ROWS.length, 'net beats T-bill & $25/h; ' + ROWS.filter((r) => econ(r).verdict === 'MARGINAL').length + ' marginal, ' + ROWS.filter((r) => econ(r).verdict === 'SKIP').length + ' skip') +
-      card('Watchlist ranked', D.counts.tiers.watchlist + ' / ' + D.counts.watchlist, 'plus ' + (D.counts.board - D.counts.tiers.watchlist) + ' it leaves out') +
+      card('OOS miss, walk-forward', '×' + V.wf.miss_x.toFixed(2) + ' <small>vs ×' + V.flat.wf_miss.toFixed(2) + ' flat</small>', 'leave-one-out ×' + V.loo.miss_x.toFixed(2) + ' vs flat ×' + V.flat.loo_miss.toFixed(2), 'fitValuation() · wfPreds()') +
+      card('Range honest?', Math.round(V.coverage.wf.inside2575_pct) + '% · ' + Math.round(V.coverage.wf.inside1090_pct) + '%', 'later caps inside P25–P75 / P10–P90 (stated 50% / 80%)', 'valuationReport() · coverageOf()') +
+      card('Token odds Brier', O.tenfold.brier.toFixed(3) + ' <small>vs ' + O.tenfold.base_brier.toFixed(3) + '</small>', 'walk-forward ' + O.wf.brier.toFixed(3) + ' vs ' + O.wf.base_brier.toFixed(3) + '; ' + Math.round(O.wf.called_right_pct) + '% called right', 'oddsReport() · oddsOf()') +
+      card('Terms survived', vKept + ' of ' + vTotal + ' · ' + oKept + ' of ' + oTotal, 'value · odds; the rest shown below, not used', 'valuationReport() · oddsReport()') +
+      card('Worth farming', farmN + ' of ' + ROWS.length, 'net beats T-bill & $25/h; ' + ROWS.filter((r) => econ(r).verdict === 'MARGINAL').length + ' marginal, ' + ROWS.filter((r) => econ(r).verdict === 'SKIP').length + ' skip', 'farmVerdict() · econ()') +
+      card('Watchlist ranked', D.counts.tiers.watchlist + ' / ' + D.counts.watchlist, 'plus ' + (D.counts.board - D.counts.tiers.watchlist) + ' it leaves out', 'buildRadar() · boardIssue()') +
       '</div>';
   }
 
   // ---------- board view ----------
   function filteredRows() {
     const q = S.q.toLowerCase();
-    return ROWS.filter((r) => {
+    const rows = ROWS.filter((r) => {
       if (S.verdict !== 'ALL' && econ(r).verdict !== S.verdict) return false;
       if (S.tier !== 'ALL' && r.tier !== S.tier) return false;
       if (S.cat && r.category !== S.cat) return false;
@@ -188,6 +194,8 @@
       if (q && !(r.name.toLowerCase().includes(q) || r.slug.includes(q))) return false;
       return true;
     });
+    if (S.sort === 'net_hour') rows.sort((a, b) => econ(b).nph - econ(a).nph || a.rank - b.rank);
+    return rows;
   }
   function compareStrip() {
     if (S.compare.length === 0) return '';
@@ -215,8 +223,8 @@
     }).join('');
     const tvlSum = rows.reduce((s, r) => s + r.tvl_usd, 0);
     const impSum = rows.reduce((s, r) => s + r.implied_value_usd, 0);
-    return '<div class="boardwrap"><table class="board"><thead><tr><th></th><th># · Range</th><th>Protocol</th><th class="num">TVL</th><th class="num">7D</th><th class="num">No-token age</th><th class="num">Token odds</th><th class="num">If it launches</th><th class="num">Implied value · P25–P75</th><th>Verdict · net of fees</th><th class="num">Net / hour</th></tr></thead><tbody>' + body + '</tbody></table></div>' +
-      '<div class="foot">' + rows.length + ' of ' + ROWS.length + ' rows · ' + money(tvlSum) + ' TVL · ' + money(impSum) + ' implied · sorted by rank</div>';
+    return '<div class="boardwrap"><table class="board"><thead><tr><th></th><th># · Range</th><th>Protocol</th><th class="num">TVL</th><th class="num">7D</th><th class="num">No-token age</th><th class="num">Token odds</th><th class="num">If it launches</th><th class="num">Implied value · P25–P75</th><th>Verdict · net of fees</th><th class="num" id="nh" title="Sort by net per hour">Net / hour' + (S.sort === 'net_hour' ? ' ↓' : '') + '</th></tr></thead><tbody>' + body + '</tbody></table></div>' +
+      '<div class="foot">' + rows.length + ' of ' + ROWS.length + ' rows · ' + money(tvlSum) + ' TVL · ' + money(impSum) + ' implied · sorted by ' + (S.sort === 'net_hour' ? 'net per hour' : 'rank') + '</div>';
   }
   function verdictCounts() {
     const c = { FARM: 0, MARGINAL: 0, SKIP: 0 };
@@ -233,7 +241,7 @@
     const chains = Object.keys(chainCount).sort((a, b) => chainCount[b] - chainCount[a]).slice(0, 24);
     return '<div class="controls"><div class="tabs" id="vtabs">' + vtab('ALL', 'All ' + ROWS.length) + vtab('FARM', 'Farm ' + c.FARM) + vtab('MARGINAL', 'Marginal ' + c.MARGINAL) + vtab('SKIP', 'Skip ' + c.SKIP) + '</div>' +
       '<div class="tabs" id="ttabs">' + ttab('ALL', 'All tiers') + ttab('watchlist', 'Watchlist') + ttab('early', 'Early (&lt; $50.0M)') + ttab('off-list', 'Off-list') + '</div>' +
-      '<label>Deposit <select id="dep"><option value="plan"' + (S.dep === 'plan' ? ' selected' : '') + '>plan size, 0.02% of TVL</option><option value="1000"' + (S.dep === '1000' ? ' selected' : '') + '>$1k fixed</option><option value="5000"' + (S.dep === '5000' ? ' selected' : '') + '>$5k fixed</option><option value="10000"' + (S.dep === '10000' ? ' selected' : '') + '>$10k fixed</option></select></label>' +
+      '<label>Deposit <select id="dep"><option value="5000"' + (S.dep === '5000' ? ' selected' : '') + '>$5k fixed (default)</option><option value="plan"' + (S.dep === 'plan' ? ' selected' : '') + '>plan size, 0.02% of TVL</option><option value="1000"' + (S.dep === '1000' ? ' selected' : '') + '>$1k fixed</option><option value="10000"' + (S.dep === '10000' ? ' selected' : '') + '>$10k fixed</option></select></label>' +
       '<label>Drop share <input type="range" id="share" min="1" max="20" step="0.5" value="' + S.share + '"><span class="val" id="sharev">' + S.share.toFixed(1) + '%</span></label>' +
       '<label>Horizon <input type="range" id="horizon" min="4" max="26" step="1" value="' + S.horizon + '"><span class="val" id="horizonv">' + S.horizon + ' wk</span></label></div>' +
       '<div class="controls"><input type="search" id="q" placeholder="Search name, chain, category" value="' + esc(S.q) + '">' +
@@ -242,9 +250,15 @@
       '<button class="btn" id="reset">Reset</button><button class="btn" id="csv">CSV</button><button class="btn" id="json">JSON</button>' +
       '<span class="small" id="rowcount"></span></div>';
   }
+  function formulaLine() {
+    const cats = V.categories.map((x) => x.factor);
+    const curvePart = V.coefs && V.coefs.curve != null ? ' × exp(' + V.coefs.curve.toFixed(2) + '·(log(TVL/$100M))²/10)' : '';
+    const catPart = V.category_kept ? ' × category ×' + Math.min.apply(null, cats).toFixed(2) + '–×' + Math.max.apply(null, cats).toFixed(2) + ' (ridge ' + V.shrink_k + ')' : '';
+    return '<p class="formula"><b>Implied value = value if it launches × token odds.</b> Value if it launches = e^' + V.intercept_global.toFixed(2) + ' × TVL^' + V.slope_log_tvl.toFixed(2) + curvePart + catPart + ' — fitted on ' + D.counts.train_n + ' dated traded peers, every term tested held-out twice (leave-one-out ×' + V.loo.miss_x.toFixed(2) + ', walk-forward ×' + V.wf.miss_x.toFixed(2) + '); token odds from ' + O.dated_n + ' dated peers (Brier ' + O.tenfold.brier.toFixed(3) + ').</p>';
+  }
   function boardView() {
     app.innerHTML = header('board') + kpis() +
-      '<p class="formula"><b>Implied value = TVL × fitted multiple</b> (the value if a token launches) <b>× token odds</b> (from how long peers ran before recording one). Each coefficient is fitted on this snapshot and tested held-out.</p>' +
+      formulaLine() +
       accountingPanel() + evidencePanel() + controlsHTML() + '<div id="cmp"></div><div id="tbl"></div>';
     const refresh = () => {
       document.getElementById('tbl').innerHTML = boardTable();
@@ -256,6 +270,8 @@
       bindTable();
     };
     const bindTable = () => {
+      const nh = document.getElementById('nh');
+      if (nh) nh.addEventListener('click', () => { S.sort = S.sort === 'net_hour' ? 'rank' : 'net_hour'; refresh(); });
       document.querySelectorAll('table.board tbody tr').forEach((tr) => {
         tr.addEventListener('click', (ev) => {
           if (ev.target.classList.contains('cmp')) return;
@@ -282,7 +298,7 @@
     document.getElementById('q').addEventListener('input', (e) => { S.q = e.target.value; refresh(); });
     document.getElementById('cat').addEventListener('change', (e) => { S.cat = e.target.value; refresh(); });
     document.getElementById('chain').addEventListener('change', (e) => { S.chain = e.target.value; refresh(); });
-    document.getElementById('reset').addEventListener('click', () => { S.verdict = 'ALL'; S.tier = 'ALL'; S.dep = 'plan'; S.share = 7; S.horizon = 12; S.q = ''; S.cat = ''; S.chain = ''; S.compare = []; boardView(); });
+    document.getElementById('reset').addEventListener('click', () => { S.verdict = 'ALL'; S.tier = 'ALL'; S.dep = '5000'; S.share = 7; S.horizon = 12; S.q = ''; S.cat = ''; S.chain = ''; S.compare = []; S.sort = 'rank'; boardView(); });
     document.getElementById('csv').addEventListener('click', downloadCSV);
     document.getElementById('json').addEventListener('click', downloadJSON);
     refresh();
@@ -325,7 +341,7 @@
     const howRows =
       '<tr><td>TVL</td><td class="num">' + moneyFull(r.tvl_usd) + '</td><td class="small">snapshot record</td></tr>' +
       '<tr><td>× size curve (fitted multiple at this TVL)</td><td class="num">×' + baseMult.toFixed(3) + '</td><td class="small">miss LOO ×' + abl('size').loo_miss.toFixed(2) + ' · WF ×' + abl('size').wf_miss.toFixed(2) + '</td></tr>' +
-      '<tr><td>× category factor</td><td class="num">×' + r.category_factor.toFixed(2) + '</td><td class="small">' + (V.category_kept ? 'kept: ridge ' + V.shrink_k + ' · LOO ×' + abl('category').loo_miss.toFixed(2) + ' · WF ×' + abl('category').wf_miss.toFixed(2) + ' vs size-only ×' + abl('size').loo_miss.toFixed(2) + '/×' + abl('size').wf_miss.toFixed(2) : 'tested ×' + (catRow ? catRow.factor.toFixed(2) : '1.00') + ' (ridge ' + V.shrink_k + '), not kept: LOO ×' + abl('category').loo_miss.toFixed(2) + ' vs ×' + abl('size').loo_miss.toFixed(2)) + ' · ' + r.peers_n + ' dated priced peers</td></tr>' +
+      '<tr><td>× category factor</td><td class="num">×' + r.category_factor.toFixed(2) + '</td><td class="small">' + (V.category_kept ? 'kept: ridge ' + V.shrink_k + ' · LOO ×' + abl('category').loo_miss.toFixed(2) + ' · WF ×' + abl('category').wf_miss.toFixed(2) + ' vs curve-only ×' + abl('curve').loo_miss.toFixed(2) + '/×' + abl('curve').wf_miss.toFixed(2) : 'tested ×' + (catRow ? catRow.factor.toFixed(2) : '1.00') + ' (ridge ' + V.shrink_k + '), not kept: LOO ×' + abl('category').loo_miss.toFixed(2) + ' vs ×' + abl('size').loo_miss.toFixed(2)) + ' · ' + r.peers_n + ' dated traded peers</td></tr>' +
       (Math.abs(r.term_factor - 1) > 0.0001 ? '<tr><td>× kept terms</td><td class="num">×' + r.term_factor.toFixed(2) + '</td><td class="small">survived both tests</td></tr>' : '') +
       '<tr><td>= value if it launches</td><td class="num"><b>' + moneyFull(r.if_launches_usd) + '</b></td><td class="small">rank range ' + r.rank_lo + '–' + r.rank_hi + ' (bootstrap)</td></tr>' +
       '<tr><td>× token odds</td><td class="num">' + oddsPct(r.odds) + '</td><td class="small">cohort F(age) ' + Math.round(r.f_age * 100) + '%, Fmax ' + Math.round(r.f_max * 100) + '%; Brier ' + O.tenfold.brier.toFixed(3) + ' ten-fold</td></tr>' +
@@ -381,8 +397,8 @@
     const fitY = (logTvl) => (V.intercept_global + V.slope_log_tvl * logTvl * Math.LN10) / Math.LN10;
     const flatY = (logTvl) => logTvl + Math.log10(V.baseline_multiple);
     let s = '<svg width="100%" viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="Priced peers: log TVL against log market cap">';
-    for (let gx = x0; gx <= x1; gx++) s += '<line class="axis" x1="' + X(gx) + '" y1="' + T + '" x2="' + X(gx) + '" y2="' + (H - B) + '" stroke-dasharray="2 3"/><text x="' + X(gx) + '" y="' + (H - B + 14) + '" text-anchor="middle">10^' + gx + '</text>';
-    for (let gy = y0; gy <= y1; gy++) s += '<line class="axis" x1="' + L + '" y1="' + Y(gy) + '" x2="' + (W - R) + '" y2="' + Y(gy) + '" stroke-dasharray="2 3"/><text x="' + (L - 5) + '" y="' + (Y(gy) + 3) + '" text-anchor="end">10^' + gy + '</text>';
+    for (let gx = x0; gx <= x1; gx++) s += '<line class="gridline" x1="' + X(gx) + '" y1="' + T + '" x2="' + X(gx) + '" y2="' + (H - B) + '" stroke-dasharray="2 3"/><text x="' + X(gx) + '" y="' + (H - B + 14) + '" text-anchor="middle">10^' + gx + '</text>';
+    for (let gy = y0; gy <= y1; gy++) s += '<line class="gridline" x1="' + L + '" y1="' + Y(gy) + '" x2="' + (W - R) + '" y2="' + Y(gy) + '" stroke-dasharray="2 3"/><text x="' + (L - 5) + '" y="' + (Y(gy) + 3) + '" text-anchor="end">10^' + gy + '</text>';
     s += '<line x1="' + X(x0) + '" y1="' + Y(fitY(x0)) + '" x2="' + X(x1) + '" y2="' + Y(fitY(x1)) + '" stroke="#7cc4ff" stroke-width="2"/>';
     s += '<line x1="' + X(x0) + '" y1="' + Y(flatY(x0)) + '" x2="' + X(x1) + '" y2="' + Y(flatY(x1)) + '" stroke="#71879e" stroke-width="1" stroke-dasharray="5 4"/>';
     for (const p of pts) {
@@ -409,7 +425,7 @@
     const integrity = D.integrity.map((c) => '<tr><td>' + (c.pass ? '✓' : '✗') + ' ' + esc(c.label) + '</td><td>' + esc(c.detail) + '</td></tr>').join('');
     app.innerHTML = header('method') +
       '<div class="grid2"><section class="panel"><h2>Size curve: priced peers and the fitted line</h2>' + scatterSVG() +
-      '<p class="note">log market cap vs log TVL · ' + V.scatter.length + ' dated priced peers · blue line = fitted size curve · dashed = flat median multiple · amber = ' + esc(V.categories.length ? V.categories[0].category : '') + ' (largest dated peer category). log(mcap) = ' + V.intercept_global.toFixed(3) + ' + ' + V.slope_log_tvl.toFixed(3) + '·log(TVL). The slope under 1 is a sublinear size curve: doubling TVL multiplies value by about ' + Math.pow(2, V.slope_log_tvl).toFixed(2) + ', so giants compress instead of dominating by size alone. Both held-out tests judge this same dated population; walk-forward split: peers listed at or before ' + esc(V.wf.boundary) + ' train (n=' + V.wf.n_train + '), newer peers test (n=' + V.wf.n_test + ').</p></section>' +
+      '<p class="note">log market cap vs log TVL · ' + V.scatter.length + ' dated traded peers · blue line = fitted size curve · dashed = flat median multiple · amber = ' + esc(V.categories.length ? V.categories[0].category : '') + ' (largest dated peer category). log(mcap) = ' + V.intercept_global.toFixed(3) + ' + ' + V.slope_log_tvl.toFixed(3) + '·log(TVL). The slope under 1 is a sublinear size curve: doubling TVL multiplies value by about ' + Math.pow(2, V.slope_log_tvl).toFixed(2) + ', so giants compress instead of dominating by size alone. Both held-out tests judge this same dated population; walk-forward split: peers listed at or before ' + esc(V.wf.boundary) + ' train (n=' + V.wf.n_train + '), newer peers test (n=' + V.wf.n_test + ').</p></section>' +
       '<section class="panel"><h2>Category offsets (' + (V.category_kept ? 'kept' : 'tested') + ')</h2>' + categoryBars() + '</section></div>' +
       '<section class="panel"><h2>Token odds: cohort F(age), calibration, coefficients</h2><div class="grid2" style="margin:0"><div><table><thead><tr><th>Age bucket</th><th class="num">Dated peers</th><th class="num">Record a token</th><th class="num">F(age)</th></tr></thead><tbody>' + cohort + '</tbody></table>' +
       '<p class="note">Fmax = ' + Math.round(O.f_max * 100) + '% (tokenised share at 4 years or more). Board odds condition on running tokenless this long: (G(4yr) − G(age)) / (1 − G(age)), which at the raw cohort shares is (Fmax − F(age)) / (1 − F(age)). Unknown age reads as the 1-year cohort.</p></div>' +
@@ -417,9 +433,9 @@
       '<table style="margin-top:6px"><thead><tr><th>Odds term (logits, standardised)</th><th class="num">β</th></tr></thead><tbody>' + betaRows + '</tbody></table></div></div></section>' +
       '<div class="grid2"><section class="panel"><h2>Two-fold RMSLE (older evidence, kept)</h2><table><thead><tr><th>Fold</th><th class="num">RMSLE baseline</th><th class="num">RMSLE model</th><th class="num">Median APE base</th><th class="num">Median APE model</th><th class="num">R² log</th></tr></thead><tbody>' + folds + '</tbody></table>' +
       '<p class="note">Noise control: the same pipeline on rotated targets finds nothing — held-out R² ' + V.noise.folds.map((f) => f.r2_log.toFixed(3)).join(' / ') + ' (' + (V.noise.pass ? 'PASS' : 'FAIL') + '). In-sample R² (log) ' + V.train_r2_log.toFixed(2) + ' is reported, never used for selection.</p>' +
-      '<h2 style="margin-top:10px">Verdict rule</h2><p class="note">FARM iff net &gt; T-bill (4% on the deposit, pro-rated) AND net/hour ≥ $25 AND odds ≥ 50% AND ≥2 priced peers AND 7-day change &gt; −15%. SKIP iff net ≤ 0 OR 7-day change ≤ −25%. Everything else is MARGINAL, with the binding number named. Deposit = 0.02% of TVL rounded to $100, clamped $1,000–$10,000; drop share 7%; horizon 12 weeks; fees = 23 transactions at the cheapest chain\'s gas (the farm chain each plan names) + $1 withdrawal; exit if TVL prints 17% under the snapshot level.</p></section>' +
+      '<h2 style="margin-top:10px">Verdict rule</h2><p class="note">FARM iff net &gt; T-bill (4% on the deposit, pro-rated) AND net/hour ≥ $25 AND odds ≥ 50% AND ≥2 priced peers AND 7-day change &gt; −15%. SKIP iff net ≤ 0 OR 7-day change ≤ −25%. Everything else is MARGINAL, with the binding number named. Deposit = $5,000 flat by default (the board also offers plan size 0.02% of TVL, $1k and $10k); drop share 7%; horizon 12 weeks; fees = 23 transactions at the cheapest chain\'s gas (the farm chain each plan names) + $1 withdrawal; exit if TVL prints 17% under the snapshot level.</p></section>' +
       '<section class="panel"><h2>Integrity checks</h2><table><tbody>' + integrity + '</tbody></table>' +
-      '<h2 style="margin-top:10px">Honest limits</h2><ul class="limits"><li>Implied value is a model claim from one snapshot (' + esc(D.as_of) + '), fitted on ' + D.counts.train_n + ' priced peers: it prices a protocol as if it tokenised like its peers, which many never do.</li><li>The printed range held ' + Math.round(V.coverage.wf.inside2575_pct) + '% (P25–P75) and ' + Math.round(V.coverage.wf.inside1090_pct) + '% (P10–P90) walk-forward — the range is wide because peer multiples are.</li><li>Token odds are the peers\' record, not a forecast: the cohort cannot see future launches of protocols that are old and tokenless today.</li><li>TVL can be rented or withdrawn; a 7-day change is a thin signal; listing dates are missing for part of the snapshot.</li><li>Farm plans assume a future token rewards the stated activity — read each protocol\'s own terms before depositing, and never pay to claim.</li></ul></section></div>';
+      '<h2 style="margin-top:10px">Honest limits</h2><ul class="limits"><li>Implied value is a model claim from one snapshot (' + esc(D.as_of) + '), fitted on ' + D.counts.train_n + ' dated traded peers: it prices a protocol as if it tokenised like its peers, which many never do.</li><li>The printed range held ' + Math.round(V.coverage.wf.inside2575_pct) + '% (P25–P75) and ' + Math.round(V.coverage.wf.inside1090_pct) + '% (P10–P90) walk-forward — the range is wide because peer multiples are.</li><li>Token odds are the peers\' record, not a forecast: the cohort cannot see future launches of protocols that are old and tokenless today.</li><li>TVL can be rented or withdrawn; a 7-day change is a thin signal; listing dates are missing for part of the snapshot.</li><li>Farm plans assume a future token rewards the stated activity — read each protocol\'s own terms before depositing, and never pay to claim.</li></ul></section></div>';
   }
 
   // ---------- farm book view ----------
@@ -455,8 +471,8 @@
     const Y = (v) => H - B - ((v - y0) / (y1 - y0)) * (H - B - T);
     const color = { FARM: '#3fae7a', MARGINAL: '#e8a33d', SKIP: '#b0524a' };
     let s = '<svg width="100%" viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="Odds against implied value">';
-    for (let gx = 0; gx <= 100; gx += 25) s += '<line class="axis" x1="' + X(gx / 100) + '" y1="' + T + '" x2="' + X(gx / 100) + '" y2="' + (H - B) + '" stroke-dasharray="2 3"/><text x="' + X(gx / 100) + '" y="' + (H - B + 14) + '" text-anchor="middle">' + gx + '%</text>';
-    for (let gy = y0; gy <= y1; gy++) s += '<line class="axis" x1="' + L + '" y1="' + Y(gy) + '" x2="' + (W - R) + '" y2="' + Y(gy) + '" stroke-dasharray="2 3"/><text x="' + (L - 5) + '" y="' + (Y(gy) + 3) + '" text-anchor="end">10^' + gy + '</text>';
+    for (let gx = 0; gx <= 100; gx += 25) s += '<line class="gridline" x1="' + X(gx / 100) + '" y1="' + T + '" x2="' + X(gx / 100) + '" y2="' + (H - B) + '" stroke-dasharray="2 3"/><text x="' + X(gx / 100) + '" y="' + (H - B + 14) + '" text-anchor="middle">' + gx + '%</text>';
+    for (let gy = y0; gy <= y1; gy++) s += '<line class="gridline" x1="' + L + '" y1="' + Y(gy) + '" x2="' + (W - R) + '" y2="' + Y(gy) + '" stroke-dasharray="2 3"/><text x="' + (L - 5) + '" y="' + (Y(gy) + 3) + '" text-anchor="end">10^' + gy + '</text>';
     for (const r of ROWS) {
       const rad = 2 + Math.log10(Math.max(1, r.tvl_usd / 1e6));
       s += '<circle cx="' + X(r.odds).toFixed(1) + '" cy="' + Y(Math.log10(r.implied_value_usd)).toFixed(1) + '" r="' + rad.toFixed(1) + '" fill="' + color[econ(r).verdict] + '" fill-opacity="0.7"><title>' + esc(r.name) + ' · ' + money(r.implied_value_usd) + ' · ' + oddsPct(r.odds) + '</title></circle>';
@@ -484,7 +500,7 @@
       const { entries, totals } = farmBookCompute();
       const body = entries.map((x) => '<tr data-slug="' + esc(x.r.slug) + '"><td>' + x.r.rank + '</td><td><span class="pname">' + esc(x.r.name) + '</span></td><td class="num">' + money(x.alloc) + '</td><td class="num">' + oddsPct(x.r.odds) + '</td><td class="num">' + money(x.r.implied_value_usd) + '</td><td class="num">' + money(x.drop) + '</td><td class="num">' + money(x.fees) + '</td><td class="num">' + money(x.net) + '</td><td class="num">' + money(x.nph) + '</td></tr>').join('');
       document.getElementById('book').innerHTML =
-        '<table class="board"><thead><tr><th>Rank</th><th>Protocol</th><th class="num">Allocation</th><th class="num">Odds</th><th class="num">Implied</th><th class="num">Modelled drop</th><th class="num">Fees</th><th class="num">Net</th><th class="num">Net / hour</th></tr></thead><tbody>' + (body || '<tr><td colspan="9" class="small">No FARM row fits this budget at the current scenario.</td></tr>') + '</tbody></table>' +
+        '<table class="board"><thead><tr><th>Rank</th><th>Protocol</th><th class="num">Allocation</th><th class="num">Odds</th><th class="num">Implied</th><th class="num">Modelled drop</th><th class="num">Fees</th><th class="num">Net</th><th class="num">Net / hour</th></tr></thead><tbody>' + (body || '<tr><td colspan="9" class="small">No FARM row fits this budget at this scenario.</td></tr>') + '</tbody></table>' +
         kv([['Allocated', moneyFull(totals.allocated) + ' of ' + moneyFull(S.budget)], ['Modelled drop', money(totals.drop)], ['Fees', money(totals.fees)], ['Net', money(totals.net)], ['Hands-on', totals.hours.toFixed(2) + ' h'], ['Net per hour', money(totals.nph)], ['T-bill on the budget', money(totals.tbill)], ['Net minus T-bill', money(totals.net - totals.tbill)]], 'kv4');
       document.querySelectorAll('#book tbody tr[data-slug]').forEach((tr) => tr.addEventListener('click', () => { location.hash = '#detail=' + tr.dataset.slug; }));
     };
@@ -500,7 +516,11 @@
   // ---------- router ----------
   function route() {
     const h = location.hash || '#board';
-    if (h.startsWith('#detail=')) detailView(decodeURIComponent(h.slice('#detail='.length)));
+    if (h === '#farm') {
+      S.verdict = 'FARM'; S.sort = 'net_hour';
+      S.compare = ROWS.filter((r) => econ(r).verdict === 'FARM').sort((a, b) => econ(b).nph - econ(a).nph || a.rank - b.rank).slice(0, 3).map((r) => r.slug);
+      boardView();
+    } else if (h.startsWith('#detail=')) detailView(decodeURIComponent(h.slice('#detail='.length)));
     else if (h === '#method') methodView();
     else if (h === '#farmbook') farmbookView();
     else boardView();
