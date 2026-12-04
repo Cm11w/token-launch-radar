@@ -1,5 +1,5 @@
-/* Launch Radar dashboard: dark, dense, one screen per view. All numbers come from data.js
-   (window.RADAR); the board re-prices every row in the browser when a control moves. */
+/* Launch Radar dashboard:dark,dense,one screen per view. All numbers come from data.js
+(window.RADAR);the board re-prices every row in the browser when a control moves. */
 *{box-sizing:border-box}
 html{background:#070b10}
 body{margin:0;background:#070b10;color:#d7e0ea;font:13px/1.45 -apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif}
@@ -111,3 +111,9 @@ svg .gridline{stroke:#26374c}
 .limits{font-size:12px;color:#a9bccd}
 .limits li{margin:3px 0}
 @media (max-width:900px){.kpis{grid-template-columns:repeat(2,1fr)}.cols3,.grid2,.grid-top,.steps{grid-template-columns:1fr}}
+.matrix td.cF{background:#14301f}.matrix td.cM{background:#33290f}.matrix td.cS{background:#331613}.matrix td.pick{outline:2px solid #7cc4ff;outline-offset:-2px}
+.step p{font-size:10.5px;line-height:1.32}.step{padding:2px 6px}.steps{gap:4px}.panel{margin:6px 0}
+.step p{font-size:10px;line-height:1.28}.panel{padding:7px 10px}h2{margin:2px 0 5px}
+.steps{gap:3px}.step p{margin:1px 0 2px}.controls{margin:4px 0}.limits li{margin:2px 0}
+.limits{font-size:11px;line-height:1.35}
+.panel td{padding:2px 6px}
