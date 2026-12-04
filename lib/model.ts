@@ -1,16 +1,16 @@
-// Launch Radar model (radar-6): one snapshot in, a ranked farm board plus a priced ledger out.
+// Launch Radar model (radar-8): one snapshot in, a ranked farm board plus a priced ledger out.
 //
 // Two fitted models, both estimated from the snapshot's own rows and both validated held-out twice
 // before any number is trusted:
 //
-// 1. Value if a token launches. On the dated priced peers (traded token, published market cap,
+// 1. Value if a token launches. On the dated traded peers (traded token, published market cap,
 //    priced like a DeFi protocol, with a listing date — the population both held-out tests can
-//    judge; undated priced comps stay in the ledger but cannot be walk-forward tested), terms are
-//    added in order — flat median multiple, log-TVL size curve, shrunk category ridge (shrink K
-//    chosen from {5,16,32,64} by held-out miss), 7-day growth, age, chain count, and a placebo
-//    (another peer's growth). A term is kept only if the model carrying it lowers the median miss
-//    factor in BOTH leave-one-out and walk-forward (peers listed earlier price peers listed later)
-//    tests, both run on that same dated population. The printed range comes from the leave-one-out
+//    judge; undated traded tokens stay in the priced ledger but cannot be walk-forward tested),
+//    terms are added in order — flat median multiple, log-TVL size curve, size curve curvature, shrunk
+//    category ridge (shrink K chosen from {5,16,32,64} by held-out miss), log 7-day growth,
+//    log age, chain count, and a placebo (another peer's growth). A term is kept only if the model
+//    carrying it lowers the median miss factor in BOTH leave-one-out and walk-forward (peers
+//    listed earlier price peers listed later) tests. The printed range comes from the leave-one-out
 //    residual quantiles, and its coverage is measured held-out. A 200-refit bootstrap (fixed-seed
 //    LCG) gives each row a rank range and the coefficients a standard error. The older two-fold
 //    RMSLE table and the rotated-target noise control are kept as extra evidence.
@@ -55,7 +55,7 @@ export interface Snapshot {
   watchlist: string[];
 }
 
-export const MODEL_VERSION = 'radar-6';
+export const MODEL_VERSION = 'radar-8';
 const IMPLIED_CAP = 100_000_000_000;
 const DAY_MS = 86_400_000;
 const BOOTSTRAP_N = 200;
@@ -384,7 +384,7 @@ function versionIndex(snapshot: Snapshot): Map<string, number[]> {
  * Whether a pre-token row is a versioned pool rather than the standalone protocol. A versioned pool
  * is a superseded release (the snapshot carries a newer version of the same base) or a lone release
  * numbered 2 or higher (a pool of a parent protocol). A lone V1 is the original protocol, and the
- * newest of several versions is the current protocol: both stay rankable.
+ * newest of several versions is the live protocol: both stay rankable.
  */
 function isVersionedPool(p: SnapshotProtocol, versions: Map<string, number[]>): boolean {
   const v = versionOf(p.name);
@@ -539,9 +539,21 @@ function growthValue(p: SnapshotProtocol): number {
   return clamp(p.change_7d ?? 0, -50, 100) / 100;
 }
 
+/**
+ * The valuation growth term: log1p of the 7-day change, so a protocol that doubled its TVL in a
+ * week counts for more than one that grew 10%, without a single spike dominating the fit. The
+ * odds model keeps the linear growthValue above; the two models test their terms separately.
+ */
+function growthLogValue(p: SnapshotProtocol): number {
+  return Math.log1p(clamp(p.change_7d ?? 0, -90, 400) / 100);
+}
+
 function termValue(term: string, p: SnapshotProtocol, asOf: string, placebo: Map<string, number>): number {
-  if (term === 'growth') return growthValue(p);
-  if (term === 'age') return Math.min((ageDays(asOf, p.listed_at) ?? 365) / 365, 5);
+  // The size curve curvature: squared log TVL around $100M, scaled for conditioning. It lets the
+  // multiple peak at mid-size protocols instead of falling monotonically with size.
+  if (term === 'curve') return Math.pow(Math.log(p.tvl_usd / 1e8), 2) / 10;
+  if (term === 'growth') return growthLogValue(p);
+  if (term === 'age') return Math.log1p(Math.min((ageDays(asOf, p.listed_at) ?? 365) / 365, 10));
   if (term === 'chains') return Math.log(Math.max(1, p.chains.length));
   return placebo.get(p.slug) ?? 0; // placebo: another peer's growth, rotated by slug order
 }
@@ -550,7 +562,7 @@ function termValue(term: string, p: SnapshotProtocol, asOf: string, placebo: Map
 function placeboMap(train: SnapshotProtocol[]): Map<string, number> {
   const bySlug = [...train].sort((x, y) => (x.slug < y.slug ? -1 : 1));
   const out = new Map<string, number>();
-  bySlug.forEach((p, i) => out.set(p.slug, growthValue(bySlug[(i + 37) % bySlug.length]!)));
+  bySlug.forEach((p, i) => out.set(p.slug, growthLogValue(bySlug[(i + 37) % bySlug.length]!)));
   return out;
 }
 
@@ -598,8 +610,9 @@ function fitValuation(rows: SnapshotProtocol[], spec: VSpec, asOf: string, place
       resid.set(catOf(p), list);
     });
     for (const [c, list] of resid) {
-      const mean = list.reduce((s, v) => s + v, 0) / list.length;
-      offsets.set(c, (list.length / (list.length + spec.catK)) * mean);
+      // Median residual, not mean: the board is judged by median miss, and one wild peer in a
+      // category should not drag every protocol in it.
+      offsets.set(c, (list.length / (list.length + spec.catK)) * median(list));
     }
   }
   const coefs: Record<string, number> = {};
@@ -686,15 +699,16 @@ interface ValuationReport {
 const TERM_LABELS: Record<string, string> = {
   flat: 'flat median multiple',
   size: '+ size curve, log TVL',
+  curve: '+ size curve curvature (log TVL squared)',
   category: '+ category ridge',
-  growth: '+ 7-day TVL growth',
-  age: '+ age, years listed',
+  growth: '+ growth (log 7-day TVL change)',
+  age: '+ age (log years listed)',
   chains: '+ chain count, ln',
   placebo: '+ control: growth of another peer',
 };
 
 /**
- * Run the valuation ablation on the dated priced peers: terms are added in order, and a term
+ * Run the valuation ablation on the dated traded peers: terms are added in order, and a term
  * survives only if the model carrying it lowers the median miss in both leave-one-out and
  * walk-forward tests — both judging that same dated population. The category shrink K is chosen
  * first by the same two tests. Then measure the kept model's range coverage, the two-fold RMSLE
@@ -710,17 +724,29 @@ function valuationReport(snapshot: Snapshot, train: SnapshotProtocol[], placebo:
 
   const ablation: AblationRow[] = [];
   let spec: VSpec = { size: false, catK: null, terms: [] };
-  let current = score(spec);
-  const flat = { loo_miss: round4(current.loo_miss), wf_miss: round4(current.wf_miss) };
+  let standing = score(spec);
+  const flat = { loo_miss: round4(standing.loo_miss), wf_miss: round4(standing.wf_miss) };
   ablation.push({ term: 'flat', label: TERM_LABELS.flat!, loo_miss: flat.loo_miss, wf_miss: flat.wf_miss, kept: true, note: 'baseline' });
 
   // Size curve.
   const sizeScore = score({ size: true, catK: null, terms: [] });
-  const sizeKept = sizeScore.loo_miss < current.loo_miss && sizeScore.wf_miss < current.wf_miss;
+  const sizeKept = sizeScore.loo_miss < standing.loo_miss && sizeScore.wf_miss < standing.wf_miss;
   ablation.push({ term: 'size', label: TERM_LABELS.size!, loo_miss: round4(sizeScore.loo_miss), wf_miss: round4(sizeScore.wf_miss), kept: sizeKept, note: sizeKept ? 'kept' : 'tested, not kept' });
   if (sizeKept) {
     spec = { size: true, catK: null, terms: [] };
-    current = sizeScore;
+    standing = sizeScore;
+  }
+
+  // Size curve curvature: tested like any term, before category, so category offsets are read off
+  // the curved fit's residuals when the curvature survives.
+  if (spec.size) {
+    const curveScore = score({ size: true, catK: null, terms: ['curve'] });
+    const curveKept = curveScore.loo_miss < standing.loo_miss && curveScore.wf_miss < standing.wf_miss;
+    ablation.push({ term: 'curve', label: TERM_LABELS.curve!, loo_miss: round4(curveScore.loo_miss), wf_miss: round4(curveScore.wf_miss), kept: curveKept, note: curveKept ? 'kept' : 'tested, not kept' });
+    if (curveKept) {
+      spec = { size: true, catK: null, terms: ['curve'] };
+      standing = curveScore;
+    }
   }
 
   // Category ridge: choose K by combined held-out miss, then test it like any term.
@@ -735,11 +761,11 @@ function valuationReport(snapshot: Snapshot, train: SnapshotProtocol[], placebo:
       bestKScore = s;
     }
   }
-  const catKept = spec.size && bestKScore!.loo_miss < current.loo_miss && bestKScore!.wf_miss < current.wf_miss;
+  const catKept = spec.size && bestKScore!.loo_miss < standing.loo_miss && bestKScore!.wf_miss < standing.wf_miss;
   ablation.push({ term: 'category', label: `${TERM_LABELS.category!} ${bestK}`, loo_miss: round4(bestKScore!.loo_miss), wf_miss: round4(bestKScore!.wf_miss), kept: catKept, note: catKept ? 'kept' : 'tested, not kept' });
   if (catKept) {
     spec = { size: true, catK: bestK, terms: [...spec.terms] };
-    current = bestKScore!;
+    standing = bestKScore!;
   }
 
   // Remaining terms in order; the placebo is a control and must not help.
@@ -747,7 +773,7 @@ function valuationReport(snapshot: Snapshot, train: SnapshotProtocol[], placebo:
   for (const term of ['growth', 'age', 'chains', 'placebo']) {
     const candidate: VSpec = { size: true, catK: spec.catK, terms: [...spec.terms, term] };
     const s = score(candidate);
-    const kept = s.loo_miss < current.loo_miss && s.wf_miss < current.wf_miss;
+    const kept = s.loo_miss < standing.loo_miss && s.wf_miss < standing.wf_miss;
     if (term === 'placebo') placeboKept = kept;
     ablation.push({
       term,
@@ -759,15 +785,15 @@ function valuationReport(snapshot: Snapshot, train: SnapshotProtocol[], placebo:
     });
     if (kept) {
       spec = candidate;
-      current = s;
+      standing = s;
     }
   }
 
   const fit = fitValuation(train, spec, asOf, placebo);
-  const looM = metrics(train, current.looPredsArr);
+  const looM = metrics(train, standing.looPredsArr);
   const wp = wfPreds(train, spec, asOf, placebo);
   const wfM = metrics(wp.te, wp.preds);
-  const residuals = train.map((p, i) => Math.log(current.looPredsArr[i]!) - Math.log(p.mcap_usd!));
+  const residuals = train.map((p, i) => Math.log(standing.looPredsArr[i]!) - Math.log(p.mcap_usd!));
   const quantiles = { q10: quantile(residuals, 0.1), q25: quantile(residuals, 0.25), q75: quantile(residuals, 0.75), q90: quantile(residuals, 0.9) };
   const coverageOf = (errs: number[]): { within3_pct: number; inside2575_pct: number; inside1090_pct: number } => ({
     within3_pct: round4((errs.filter((e) => Math.abs(e) <= Math.log(3)).length / errs.length) * 100),
@@ -812,7 +838,7 @@ function valuationReport(snapshot: Snapshot, train: SnapshotProtocol[], placebo:
   }
 
   const looPredBySlug = new Map<string, number>();
-  train.forEach((p, i) => looPredBySlug.set(p.slug, current.looPredsArr[i]!));
+  train.forEach((p, i) => looPredBySlug.set(p.slug, standing.looPredsArr[i]!));
   return {
     fit,
     catFit: fitValuation(train, { size: true, catK: bestK, terms: [] }, asOf, placebo),
@@ -1252,7 +1278,7 @@ function riskNotes(p: SnapshotProtocol, age: number | null, catPeers: number, od
   if (age !== null && age < 180) notes.push(`Young protocol: listed ${age} days before the snapshot. Young protocols fail more often; size the position for that.`);
   if (age === null) notes.push('No listing date in the snapshot, so the age reading uses the 1-year cohort and the odds carry wider error.');
   if (p.change_7d !== null && p.change_7d < -20) notes.push(`TVL fell ${Math.abs(p.change_7d).toFixed(1)}% in seven days. A shrinking protocol may be losing the users a token would reward.`);
-  if (catPeers < 3) notes.push(`Only ${catPeers} dated priced peer${catPeers === 1 ? '' : 's'} in this category, so the value leans on the global size curve and the printed range is the honest part of the estimate.`);
+  if (catPeers < 3) notes.push(`Only ${catPeers} traded peer${catPeers === 1 ? '' : 's'} in this category, so the value leans on the global size curve and the printed range is the honest part of the estimate.`);
   if (p.chains.length <= 1) notes.push('Single-chain protocol: one chain outage or incentive change reaches the whole position.');
   if (odds < 0.35) notes.push('Low token odds: most comparable protocols in the snapshot never tokenised. Treat any reward as a bonus, not the thesis.');
   if (p.tvl_usd < 10_000_000) notes.push('Small TVL: a modest exit by other farmers moves this protocol, and thin liquidity cuts both ways.');
@@ -1336,7 +1362,9 @@ export interface Economics {
  * Hands-on minutes per step: 10+5+10+10+15+10 setup-to-deepen, 5+5 a week, 10 record, 15 claim.
  */
 export function economics(p: SnapshotProtocol, ifLaunches: number, implied: number): Economics {
-  const deposit = planDeposit(p.tvl_usd);
+  // The default scenario farms with a flat $5,000 deposit, so verdicts compare protocols at the
+  // same capital; the dashboard also offers plan size (0.02% of TVL) and $1k/$10k alternatives.
+  const deposit = 5_000;
   const gas = gasPerTx(p);
   const txCount = 23;
   const fees = round2(txCount * gas + 1);
@@ -1415,7 +1443,7 @@ function playbookFor(p: SnapshotProtocol, capital: number): Playbook {
   const inGroup = (...cats: string[]): boolean => cats.includes(c);
   if (inGroup('Lending', 'CDP', 'CDP Manager', 'Collateral Management', 'Collateral Markets', 'Uncollateralized Lending')) {
     return {
-      primary: `Supply $${capital} of USDC to ${name} on ${chain}, then borrow a small amount against it (under 30% of the supply) so the wallet reads as both lender and borrower.`,
+      primary: `Supply $${capital} of USDC to ${name} on ${chain}, then borrow a small amount against it (under 30% of the supply) so the wallet reads as both lender and borrower. Start with a $100 test supply and size up once it settles.`,
       secondary: `Repay half the borrow after a week and borrow again, keeping the supply untouched; a borrow-and-repay cycle is the activity lending snapshots usually count.`,
       weekly: 'top up the supply by a small amount or adjust the borrow once',
     };
@@ -1464,7 +1492,7 @@ function playbookFor(p: SnapshotProtocol, capital: number): Playbook {
   }
   if (inGroup('Risk Curators', 'Onchain Capital Allocator')) {
     return {
-      primary: `Deposit $${capital} into a ${name} vault on ${chain} after reading which markets the curator allocates to, and keep the vault shares in the farming wallet.`,
+      primary: `Deposit $${capital} into a ${name} vault on ${chain} after reading which markets the curator allocates to, and keep the vault shares in the farming wallet. Start with a $100 test deposit and size up once it settles.`,
       secondary: `Add a second, smaller deposit to a different ${name} vault on ${chain2} so the wallet shows breadth across the curator's book, not one vault.`,
       weekly: 'check the vault allocation and top up the smaller deposit once',
     };
@@ -1485,7 +1513,7 @@ function playbookFor(p: SnapshotProtocol, capital: number): Playbook {
   }
   if (inGroup('Yield', 'Yield Aggregator', 'Leveraged Farming', 'Farm')) {
     return {
-      primary: `Deposit $${capital} of USDC into ${name}'s main strategy on ${chain}, choosing the strategy whose underlying protocol you would hold anyway.`,
+      primary: `Deposit $${capital} of USDC into ${name}'s main strategy on ${chain}, choosing the strategy whose underlying protocol you would hold anyway. Start with a $100 test deposit and size up once it settles.`,
       secondary: `Compound the first rewards back into the same strategy instead of withdrawing them; compounding is the behaviour yield snapshots reward.`,
       weekly: 'compound rewards once and check the strategy still points at the same underlying market',
     };
@@ -1562,7 +1590,7 @@ export function farmSteps(p: SnapshotProtocol, econ: Economics, verdict: Verdict
           { when: 'Week 12', name: 'CLAIM/EXIT', text: `Review at week 12: if the verdict has flipped, restart from SETUP at full size; if not, leave the wallet empty. Never pay to claim, and claim only from the link the protocol itself publishes.`, minutes: 15, tx: 1 },
         ]
       : [
-          { when: 'Day 0', name: 'SETUP', text: `Fresh wallet holding only farm funds; fund it with ${chain} gas (the protocol's cheapest chain), seed phrase offline, and prove the route with a $10 test transaction first.`, minutes: 10, tx: 1 },
+          { when: 'Day 0', name: 'SETUP', text: `Fresh hardware-backed wallet holding only farm funds; fund it with ${chain} gas (the protocol's cheapest chain), seed phrase written offline and never typed into a website, and prove the route with a $10 test transaction first.`, minutes: 10, tx: 1 },
           { when: 'Day 0', name: 'VERIFY', text: `Open defillama.com/protocol/${p.slug}; match contract addresses against the protocol's own site and official accounts. Never sign from a DM or a lookalike claim page.`, minutes: 5, tx: 0 },
           { when: 'Day 0', name: 'FUND', text: `Fund the position: ${fundRoute}. Keep the gas token topped up so a weekly action never waits on a refill.`, minutes: 10, tx: 2 },
           { when: 'Day 1', name: 'RISK', text: `Name the risk first: ${riskFor(p)}. Size stays at the stated deposit; the WATCH exit rule is set now, not after a fall.`, minutes: 10, tx: 0 },
@@ -1626,8 +1654,8 @@ function farmBook(rows: RadarRow[], budget: number): RadarData['farm_book'] {
 export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: RadarData } {
   const watchlist = new Set(snapshot.watchlist);
   const versions = versionIndex(snapshot);
-  // The valuation fits on the dated priced peers only: leave-one-out and walk-forward must judge
-  // the same population, and an undated peer cannot be walk-forward tested. Undated priced comps
+  // The valuation fits on the dated traded peers only: leave-one-out and walk-forward must judge
+  // the same population, and an undated peer cannot be walk-forward tested. Undated traded tokens
   // stay in the ledger as priced comps; they do not teach the model.
   const train = snapshot.protocols.filter((p) => isTrainPeer(p) && p.listed_at !== null);
   const placebo = placeboMap(train);
