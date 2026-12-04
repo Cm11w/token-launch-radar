@@ -1,4 +1,4 @@
-// Launch Radar model (radar-8): one snapshot in, a ranked farm board plus a priced ledger out.
+// Launch Radar model (radar-9): one snapshot in, a ranked farm board plus a priced ledger out.
 //
 // Two fitted models, both estimated from the snapshot's own rows and both validated held-out twice
 // before any number is trusted:
@@ -10,17 +10,22 @@
 //    category ridge (shrink K chosen from {5,16,32,64} by held-out miss), log 7-day growth,
 //    log age, chain count, and a placebo (another peer's growth). A term is kept only if the model
 //    carrying it lowers the median miss factor in BOTH leave-one-out and walk-forward (peers
-//    listed earlier price peers listed later) tests. The printed range comes from the leave-one-out
-//    residual quantiles, and its coverage is measured held-out. A 200-refit bootstrap (fixed-seed
-//    LCG) gives each row a rank range and the coefficients a standard error. The older two-fold
+//    listed earlier price peers listed later) tests. The printed range comes from the pooled
+//    leave-one-out + walk-forward residual quantiles, and its coverage is re-measured on each
+//    test; the walk-forward test is also split into two listing-era halves. A 200-refit bootstrap
+//    (fixed-seed LCG) gives each row a rank range (5th–95th percentile), the coefficients a
+//    standard error, and the share of refits where each coefficient keeps its sign. The older two-fold
 //    RMSLE table and the rotated-target noise control are kept as extra evidence.
 //
 // 2. Token odds, from the peers' record. Among dated protocols, F(age) is the share that already
 //    record a token at each age bucket; the survival base odds (Fmax - F(age)) / (1 - F(age)) is the
 //    chance a protocol that has run tokenless this long still tokenises, if it behaves like its
 //    peers. A logistic adjustment (family token rate, size, growth, chain breadth, placebo) is
-//    fitted on dated rows; a term is kept only if it lowers the Brier score in both ten-fold and
-//    walk-forward tests. Calibration is measured on held-out predictions.
+//    fitted on dated rows outside the set-aside categories (exchanges, bridges, staking products
+//    are pre-token by rule, not by record, so they never teach the odds); a term is kept only if
+//    it lowers the Brier score by at least 0.001 in both ten-fold and walk-forward tests. The
+//    same fitted curve also gives horizon odds (tokenises within 12 weeks / 1 year) and the
+//    typical wait. Calibration is measured on held-out predictions.
 //
 // Implied value = value if it launches x token odds; the board is ranked by implied value. Every
 // board row is then priced net of fees (deposit plan, drop share, gas on the protocol's cheapest
@@ -55,7 +60,7 @@ export interface Snapshot {
   watchlist: string[];
 }
 
-export const MODEL_VERSION = 'radar-8';
+export const MODEL_VERSION = 'radar-9';
 const IMPLIED_CAP = 100_000_000_000;
 const DAY_MS = 86_400_000;
 const BOOTSTRAP_N = 200;
@@ -189,6 +194,13 @@ export interface RadarRow {
   base_odds: number;
   age_unknown: boolean;
   odds_parts: { label: string; contribution: number }[];
+  odds_raw: Record<string, number>;
+  odds_12wk: number;
+  odds_1y: number;
+  typical_wait_years: number | null;
+  pays_from_usd: number | null;
+  clears25_usd: number | null;
+  breakeven_launch_usd: number | null;
   peers: Peer[];
   risk_notes: string[];
   farm_steps: string[];
@@ -284,7 +296,8 @@ export interface RadarData {
       loo: { within3_pct: number; inside2575_pct: number; inside1090_pct: number };
       wf: { within3_pct: number; inside2575_pct: number; inside1090_pct: number };
     };
-    bootstrap: { n: number; se_slope: number; se_intercept: number };
+    bootstrap: { n: number; se_slope: number; se_intercept: number; sign_holds: { slope_pct: number; curve_pct: number | null } };
+    wf_halves: { h1: { n: number; miss_x: number }; h2: { n: number; miss_x: number } };
     folds: { fold: number; n_test: number; baseline: { rmsle: number; median_ape_pct: number }; model: { rmsle: number; median_ape_pct: number; r2_log: number } }[];
     noise: { folds: { fold: number; rmsle_model: number; rmsle_null: number; r2_log: number }[]; pass: boolean };
     train_r2_log: number;
@@ -294,6 +307,9 @@ export interface RadarData {
     f_max: number;
     cohort: { label: string; n: number; tokenised: number; f: number }[];
     beta: Record<string, number>;
+    b0: number;
+    mu: Record<string, number>;
+    sd: Record<string, number>;
     kept_terms: string[];
     ablation: OddsAblationRow[];
     tenfold: { brier: number; auc: number; called_right_pct: number; base_brier: number };
@@ -313,6 +329,9 @@ export interface RadarData {
   implied_total_usd: number;
   rows: RadarRow[];
   ledger: LedgerRow[];
+  priced_peers: { slug: string; name: string; category: string; tvl_usd: number; mcap_usd: number; curve_says_usd: number; paid_curve: number; loo_miss_x: number | null; dated: boolean }[];
+  never_ranked: { name: string; tvl_usd: number; group: string }[];
+  exit_context: { fall_pct: number; share_pct: number };
 }
 
 /** Why the snapshot is not one this model can score. */
@@ -687,6 +706,7 @@ interface ValuationReport {
   wf: RadarData['valuation']['wf'];
   flat: { loo_miss: number; wf_miss: number };
   quantiles: { q10: number; q25: number; q75: number; q90: number };
+  wfHalves: { h1: { n: number; miss_x: number }; h2: { n: number; miss_x: number } };
   coverage: RadarData['valuation']['coverage'];
   looPredBySlug: Map<string, number>;
   baselineMultiple: number;
@@ -794,13 +814,23 @@ function valuationReport(snapshot: Snapshot, train: SnapshotProtocol[], placebo:
   const wp = wfPreds(train, spec, asOf, placebo);
   const wfM = metrics(wp.te, wp.preds);
   const residuals = train.map((p, i) => Math.log(standing.looPredsArr[i]!) - Math.log(p.mcap_usd!));
-  const quantiles = { q10: quantile(residuals, 0.1), q25: quantile(residuals, 0.25), q75: quantile(residuals, 0.75), q90: quantile(residuals, 0.9) };
+  const wfErrsEarly = wp.te.map((p, i) => Math.log(wp.preds[i]!) - Math.log(p.mcap_usd!));
+  // Band quantiles pool both held-out residual sets (LOO + walk-forward): bands fitted on LOO
+  // residuals alone under-cover the walk-forward test, so the printed range is set by the pooled
+  // held-out record and then re-measured on each test separately below.
+  const pooled = [...residuals, ...wfErrsEarly];
+  const quantiles = { q10: quantile(pooled, 0.1), q25: quantile(pooled, 0.25), q75: quantile(pooled, 0.75), q90: quantile(pooled, 0.9) };
   const coverageOf = (errs: number[]): { within3_pct: number; inside2575_pct: number; inside1090_pct: number } => ({
     within3_pct: round4((errs.filter((e) => Math.abs(e) <= Math.log(3)).length / errs.length) * 100),
     inside2575_pct: round4((errs.filter((e) => e >= quantiles.q25 && e <= quantiles.q75).length / errs.length) * 100),
     inside1090_pct: round4((errs.filter((e) => e >= quantiles.q10 && e <= quantiles.q90).length / errs.length) * 100),
   });
-  const wfErrs = wp.te.map((p, i) => Math.log(wp.preds[i]!) - Math.log(p.mcap_usd!));
+  const wfErrs = wfErrsEarly;
+  // Walk-forward halves: the newer test set split by listing date, miss in each half — a second
+  // cut of the same held-out test, so one lucky era cannot carry the headline.
+  const wfHalf = (rows: SnapshotProtocol[], preds: number[]): { n: number; miss_x: number } => ({ n: rows.length, miss_x: round4(metrics(rows, preds).miss_x) });
+  const wfMid = Math.floor(wp.te.length / 2);
+  const wfHalves = { h1: wfHalf(wp.te.slice(0, wfMid), wp.preds.slice(0, wfMid)), h2: wfHalf(wp.te.slice(wfMid), wp.preds.slice(wfMid)) };
 
   // Two-fold RMSLE table (the older evidence, kept): median-multiple baseline vs size+category.
   const foldOf = (p: SnapshotProtocol): number => hashSlug(p.slug) % 2;
@@ -851,6 +881,7 @@ function valuationReport(snapshot: Snapshot, train: SnapshotProtocol[], placebo:
     wf: { n_train: wp.nTrain, n_test: wp.te.length, boundary: wp.boundary, miss_x: round4(wfM.miss_x), rmsle: round6(wfM.rmsle), within3_pct: round4(wfM.within3_pct) },
     flat,
     quantiles: { q10: round6(quantiles.q10), q25: round6(quantiles.q25), q75: round6(quantiles.q75), q90: round6(quantiles.q90) },
+    wfHalves,
     coverage: { loo: coverageOf(residuals), wf: coverageOf(wfErrs) },
     looPredBySlug,
     baselineMultiple: median(train.map((p) => p.mcap_usd! / p.tvl_usd)),
@@ -881,19 +912,21 @@ function bootstrapRanks(
   asOf: string,
   placebo: Map<string, number>,
   boardRows: { p: SnapshotProtocol; odds: number }[],
-): { rankRange: Map<string, [number, number]>; seSlope: number; seIntercept: number } {
+): { rankRange: Map<string, [number, number]>; seSlope: number; seIntercept: number; signHolds: { slope_pct: number; curve_pct: number | null } } {
   const sortedTrain = [...train].sort((x, y) => (x.slug < y.slug ? -1 : 1));
   const rand = lcg(BOOTSTRAP_SEED);
   const ranks = new Map<string, number[]>();
   for (const row of boardRows) ranks.set(row.p.slug, []);
   const slopes: number[] = [];
   const intercepts: number[] = [];
+  const curves: number[] = [];
   for (let b = 0; b < BOOTSTRAP_N; b++) {
     const sample: SnapshotProtocol[] = [];
     for (let i = 0; i < sortedTrain.length; i++) sample.push(sortedTrain[Math.floor(rand() * sortedTrain.length)]!);
     const fit = fitValuation(sample, spec, asOf, placebo);
     slopes.push(fit.b);
     intercepts.push(fit.a);
+    if (fit.coefs.curve !== undefined) curves.push(fit.coefs.curve);
     const scored = boardRows
       .map((row) => ({ slug: row.p.slug, implied: predictMcap(fit, row.p, asOf, placebo) * row.odds }))
       .sort((x, y) => y.implied - x.implied || (x.slug < y.slug ? -1 : 1));
@@ -907,7 +940,14 @@ function bootstrapRanks(
     const mu = xs.reduce((s, v) => s + v, 0) / xs.length;
     return Math.sqrt(xs.reduce((s, v) => s + (v - mu) * (v - mu), 0) / xs.length);
   };
-  return { rankRange, seSlope: sd(slopes), seIntercept: sd(intercepts) };
+  const full = fitValuation(sortedTrain, spec, asOf, placebo);
+  const holds = (xs: number[], ref: number): number => round4((xs.filter((x) => (ref >= 0 ? x >= 0 : x < 0)).length / xs.length) * 100);
+  return {
+    rankRange,
+    seSlope: sd(slopes),
+    seIntercept: sd(intercepts),
+    signHolds: { slope_pct: holds(slopes, full.b), curve_pct: curves.length > 0 ? holds(curves, full.coefs.curve!) : null },
+  };
 }
 
 // ---------------------------------------------------------------- token odds (survival)
@@ -991,7 +1031,7 @@ function baseOddsOf(table: SurvivalTable, age: number | null): { base: number; f
 /** Raw odds features: age in years, family rate difference, log TVL, growth, ln chains, placebo. */
 function oddsRawFeatures(p: SnapshotProtocol, asOf: string, table: SurvivalTable, placebo: Map<string, number>): Record<string, number> {
   const fam = table.family.get(catOf(p)) ?? { n: 0, tokenised: 0 };
-  const shrunk = (fam.tokenised + 20 * table.globalRate) / (fam.n + 20);
+  const shrunk = (fam.tokenised + 60 * table.globalRate) / (fam.n + 60);
   return {
     age: Math.min(ageYears(asOf, p) ?? 1, 5),
     family: shrunk - table.globalRate,
@@ -1011,11 +1051,11 @@ interface OddsFit {
   b0: number;
 }
 
-/** Placebo growth per dated protocol: the growth of the protocol 37 places later in hash order. */
+/** Placebo growth per dated protocol: the growth of the protocol 37 places later in slug order (the valuation control's construction). */
 function placeboDatedMap(dated: SnapshotProtocol[]): Map<string, number> {
-  const byHash = [...dated].sort((x, y) => hashSlug(x.slug) - hashSlug(y.slug) || (x.slug < y.slug ? -1 : 1));
+  const bySlug = [...dated].sort((x, y) => (x.slug < y.slug ? -1 : 1));
   const out = new Map<string, number>();
-  byHash.forEach((p, i) => out.set(p.slug, growthValue(byHash[(i + 37) % byHash.length]!)));
+  bySlug.forEach((p, i) => out.set(p.slug, growthValue(bySlug[(i + 37) % bySlug.length]!)));
   return out;
 }
 
@@ -1056,7 +1096,7 @@ function fitOdds(dated: SnapshotProtocol[], terms: string[], asOf: string, place
       for (let j = 0; j < terms.length; j++) gb[j]! += e * z[i]![j]!;
     }
     b0 -= (0.3 * g0) / dated.length;
-    for (let j = 0; j < terms.length; j++) betaArr[j]! -= 0.3 * (gb[j]! / dated.length + betaArr[j]! / dated.length);
+    for (let j = 0; j < terms.length; j++) betaArr[j]! -= 0.3 * (gb[j]! / dated.length + ((terms[j] === 'family' ? 20 : 1) * betaArr[j]!) / dated.length);
   }
   terms.forEach((t, j) => {
     beta[t] = betaArr[j]!;
@@ -1092,6 +1132,71 @@ function oddsOf(fit: OddsFit, p: SnapshotProtocol, asOf: string, placebo: Map<st
   return clamp((gMax - g) / (1 - g), 0.02, 0.97);
 }
 
+/** G with the age feature shifted to `age` years, other features as recorded. */
+function gAtAge(fit: OddsFit, p: SnapshotProtocol, asOf: string, placebo: Map<string, number>, age: number): number {
+  const raw = oddsRawFeatures(p, asOf, fit.table, placebo);
+  let z = fit.b0;
+  for (const t of fit.terms) z += fit.beta[t]! * (((t === 'age' ? Math.min(age, 5) : raw[t]!) - fit.mu[t]!) / fit.sd[t]!);
+  return sigmoid(z);
+}
+
+/**
+ * Horizon odds: P(tokenises within the next h years | tokenless at this age) from the same fitted
+ * G — (G(age+h) − G(age)) / (1 − G(age)). Typical wait: the h where that conditional probability
+ * reaches one half, scanned in 0.02-year steps to 8 years; null when G never gets there.
+ */
+function horizonOdds(fit: OddsFit, p: SnapshotProtocol, asOf: string, placebo: Map<string, number>): { odds12wk: number; odds1y: number; waitYears: number | null } {
+  const age = Math.min(ageYears(asOf, p) ?? 1, 5);
+  const g = gAtAge(fit, p, asOf, placebo, age);
+  const cond = (h: number): number => (g >= 0.999 ? 0 : clamp((gAtAge(fit, p, asOf, placebo, age + h) - g) / (1 - g), 0, 0.97));
+  let wait: number | null = null;
+  for (let h = 0.02; h <= 8.001; h += 0.02) {
+    if (cond(h) >= 0.5) {
+      wait = round4(h);
+      break;
+    }
+  }
+  return { odds12wk: round4(cond(12 / 52)), odds1y: round4(cond(1)), waitYears: wait };
+}
+
+/**
+ * Break-even deposits at the default scenario (7% share, 12 weeks): the deposit where net turns
+ * positive (pays-from, closed form — fees do not scale with deposit), the first deposit whose net
+ * clears the T-bill plus $25/h (scanned, then bisected), and the launch value at which the stated
+ * $5,000 deposit clears that same full hurdle.
+ */
+function breakEvens(p: SnapshotProtocol, econ: Economics, implied: number, odds: number): { paysFrom: number | null; clears25: number | null; launchUsd: number | null } {
+  const share = 0.07;
+  const fees = econ.fees_usd;
+  const hours = econ.hands_on_hours;
+  const netAt = (d: number): number => (implied * share * d) / (p.tvl_usd + d) - fees;
+  const hurdleAt = (d: number): number => netAt(d) - (d * 0.04 * 12) / 52 - 25 * hours;
+  const denom = share * implied - fees;
+  const paysFrom = denom > 0 ? Math.round((fees * p.tvl_usd) / denom) : null;
+  let clears25: number | null = null;
+  let prevD = 10;
+  let prevH = hurdleAt(prevD);
+  for (let i = 1; i <= 240 && clears25 === null; i++) {
+    const d = 10 * Math.pow(20000, i / 240);
+    const h = hurdleAt(d);
+    if (prevH < 0 && h >= 0) {
+      let lo = prevD;
+      let hi = d;
+      for (let k = 0; k < 40; k++) {
+        const mid = (lo + hi) / 2;
+        if (hurdleAt(mid) >= 0) hi = mid;
+        else lo = mid;
+      }
+      clears25 = Math.round(hi);
+    }
+    prevD = d;
+    prevH = h;
+  }
+  const d0 = econ.deposit_usd;
+  const launchUsd = odds > 0 ? Math.round(((fees + econ.tbill_usd + 25 * hours) * (p.tvl_usd + d0)) / (odds * share * d0)) : null;
+  return { paysFrom, clears25, launchUsd };
+}
+
 function brierOf(rows: SnapshotProtocol[], preds: number[]): number {
   return rows.reduce((s, p, i) => s + (preds[i]! - tokenised(p)) * (preds[i]! - tokenised(p)), 0) / rows.length;
 }
@@ -1123,7 +1228,7 @@ interface OddsReport {
 const ODDS_LABELS: Record<string, string> = {
   global: 'base rate of peers',
   age: '+ survival age, years listed',
-  family: '+ family rate · ridge 20',
+  family: '+ family rate · ridge 60 · pull 20',
   size: '+ size curve, ln TVL',
   growth: '+ 7-day TVL growth',
   chains: '+ chain count, ln',
@@ -1183,7 +1288,7 @@ function oddsReport(snapshot: Snapshot, exclude: Set<string>): OddsReport {
     const tf = tenfoldPreds(candidate);
     const tfBrier = brierOf(dated, tf);
     const wfs = wfScore(candidate);
-    const kept = tfBrier < currentBrier && wfs.brier < currentWf.brier;
+    const kept = tfBrier <= currentBrier - 0.001 && wfs.brier <= currentWf.brier - 0.001;
     if (term === 'placebo') placeboKept = kept;
     ablation.push({
       term,
@@ -1563,11 +1668,13 @@ function stepString(step: PlanStep, gas: number): string {
  * verdict. A SKIP verdict turns the plan into a watch plan: a $50 test proves the exit on day 1,
  * no main deposit follows, and the recheck trigger is named instead.
  */
-export function farmSteps(p: SnapshotProtocol, econ: Economics, verdict: Verdict): string[] {
+export function farmSteps(p: SnapshotProtocol, econ: Economics, verdict: Verdict, exitSharePct = 0): string[] {
   const chain = econ.farm_chain;
   const deposit = econ.deposit_usd;
   const gas = econ.gas_per_tx;
   const exit = `$${econ.exit_tvl_usd.toLocaleString('en-US')}`;
+  const sharePct = ((deposit / (p.tvl_usd + deposit)) * 100).toFixed(3);
+  const tvlM = `$${(p.tvl_usd / 1e6).toFixed(1)}M`;
   const book = playbookFor(p, deposit);
   const fundRoute =
     chain === 'Ethereum'
@@ -1592,12 +1699,12 @@ export function farmSteps(p: SnapshotProtocol, econ: Economics, verdict: Verdict
       : [
           { when: 'Day 0', name: 'SETUP', text: `Fresh hardware-backed wallet holding only farm funds; fund it with ${chain} gas (the protocol's cheapest chain), seed phrase written offline and never typed into a website, and prove the route with a $10 test transaction first.`, minutes: 10, tx: 1 },
           { when: 'Day 0', name: 'VERIFY', text: `Open defillama.com/protocol/${p.slug}; match contract addresses against the protocol's own site and official accounts. Never sign from a DM or a lookalike claim page.`, minutes: 5, tx: 0 },
-          { when: 'Day 0', name: 'FUND', text: `Fund the position: ${fundRoute}. Keep the gas token topped up so a weekly action never waits on a refill.`, minutes: 10, tx: 2 },
+          { when: 'Day 0', name: 'FUND', text: `Fund the position: ${fundRoute}. Entry gate: do not start if TVL has fallen more than 20% since the snapshot — re-read the verdict first. Keep the gas token topped up so a weekly action never waits on a refill.`, minutes: 10, tx: 2 },
           { when: 'Day 1', name: 'RISK', text: `Name the risk first: ${riskFor(p)}. Size stays at the stated deposit; the WATCH exit rule is set now, not after a fall.`, minutes: 10, tx: 0 },
-          { when: 'Day 1', name: 'CORE', text: book.primary, minutes: 15, tx: 3 },
+          { when: 'Day 1', name: 'CORE', text: `${book.primary} The $${deposit.toLocaleString('en-US')} deposit is ${sharePct}% of its ${tvlM} TVL; at a 7% drop share the modelled drop is $${econ.modelled_drop_usd.toFixed(2)} against $${econ.fees_usd.toFixed(2)} of fees.`, minutes: 15, tx: 3 },
           { when: 'Day 7', name: 'DEEPEN', text: book.secondary, minutes: 10, tx: 2 },
           { when: 'Weeks 1–12', name: 'CADENCE', text: `Once a week for 12 weeks, ${book.weekly}. One real action a week beats ten in one day: snapshots weeks apart separate a user from a sybil.`, minutes: 60, tx: 12 },
-          { when: 'Weekly', name: 'WATCH', text: `Exit rule: withdraw if TVL prints below ${exit} (17% under the snapshot level) or withdrawals pause. Check weekly; act the same day it triggers.`, minutes: 60, tx: 0 },
+          { when: 'Weekly', name: 'WATCH', text: `Exit rule: withdraw if TVL prints below ${exit} (17% under the snapshot level — a fall only ${exitSharePct.toFixed(1)}% of this snapshot's protocols had in their last 7 days) or withdrawals pause. Check weekly; act the same day it triggers.`, minutes: 60, tx: 0 },
           { when: 'Day 1', name: 'RECORD', text: `Farm log from the first transaction: dates, hashes, USD amounts, plus a tax note for your jurisdiction. The log makes the week-12 review honest.`, minutes: 10, tx: 0 },
           { when: 'Week 12', name: 'CLAIM/EXIT', text: `Week-12 review against the log: claim only from the protocol's own published link, never pay to claim. Unwind in reverse if TVL fell by more than a third since entry; else extend the cadence.`, minutes: 15, tx: 3 },
         ];
@@ -1663,7 +1770,12 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
 
   const groupOf = new Map<string, { group: Group; reason: string }>();
   for (const p of snapshot.protocols) groupOf.set(p.slug, classify(p, watchlist, versions, snapshot.floor_usd));
-  const setAside = new Set(snapshot.protocols.filter((p) => groupOf.get(p.slug)!.group.startsWith('out-')).map((p) => p.slug));
+  const SET_ASIDE_CATEGORIES = new Set(['CEX', 'Bridge', 'Canonical Bridge', 'Liquid Staking', 'Liquid Restaking', 'Restaking']);
+  const setAside = new Set(
+    snapshot.protocols
+      .filter((p) => groupOf.get(p.slug)!.group.startsWith('out-') || SET_ASIDE_CATEGORIES.has(p.category ?? '') || /BTC Staking/i.test(p.name))
+      .map((p) => p.slug),
+  );
   const oddsRep = oddsReport(snapshot, setAside);
 
   interface Scored {
@@ -1775,7 +1887,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
         shrink_k: val.shrinkK,
         pooled_rmsle: val.loo.rmsle,
       },
-      farm_steps: farmSteps(s.p, econ, verdict.label),
+      farm_steps: farmSteps(s.p, econ, verdict.label, (snapshot.protocols.filter((x) => (x.change_7d ?? 0) <= -17).length / snapshot.protocols.length) * 100),
     };
   });
 
@@ -1796,6 +1908,28 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       { label: `Survival base (F(age) ${Math.round(fAge * 100)}%, Fmax ${Math.round(oddsRep.fit.table.fMax * 100)}%)`, contribution: round4(base) },
       ...oddsRep.keptTerms.map((t) => ({ label: oddsTermLabels[t]!, contribution: round4(oddsRep.fit.beta[t]! * ((raw[t]! - oddsRep.fit.mu[t]!) / oddsRep.fit.sd[t]!)) })),
     ];
+    const horizon = horizonOdds(oddsRep.fit, p, snapshot.as_of, oddsRep.placebo);
+    const be = breakEvens(
+      p,
+      {
+        deposit_usd: row.deposit_usd,
+        fees_usd: row.fees_usd,
+        modelled_drop_usd: row.modelled_drop_usd,
+        drop_if_launches_usd: row.drop_if_launches_usd,
+        net_usd: row.net_usd,
+        tbill_usd: row.tbill_usd,
+        net_per_hour: row.net_per_hour,
+        breakeven_share: row.breakeven_share,
+        breakeven_odds: row.breakeven_odds,
+        exit_tvl_usd: row.exit_tvl_usd,
+        hands_on_hours: row.hands_on_hours,
+        tx_count: row.tx_count,
+        gas_per_tx: row.gas_per_tx,
+        farm_chain: row.farm_chain,
+      },
+      row.implied_value_usd,
+      row.odds,
+    );
     return {
       rank: row.rank,
       slug: row.slug,
@@ -1833,6 +1967,13 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       base_odds: round4(base),
       age_unknown: age === null,
       odds_parts: parts,
+      odds_raw: Object.fromEntries(Object.entries(raw).map(([t, v]) => [t, round6(v)])),
+      odds_12wk: horizon.odds12wk,
+      odds_1y: horizon.odds1y,
+      typical_wait_years: horizon.waitYears,
+      pays_from_usd: be.paysFrom,
+      clears25_usd: be.clears25,
+      breakeven_launch_usd: be.launchUsd,
       peers: peersFor(p, train, val.looPredBySlug),
       risk_notes: riskNotes(p, row.age_days, row.model.category_peers_n, row.odds),
       farm_steps: row.farm_steps,
@@ -1929,7 +2070,8 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       flat: val.flat,
       quantiles: val.quantiles,
       coverage: val.coverage,
-      bootstrap: { n: BOOTSTRAP_N, se_slope: round6(boot.seSlope), se_intercept: round6(boot.seIntercept) },
+      bootstrap: { n: BOOTSTRAP_N, se_slope: round6(boot.seSlope), se_intercept: round6(boot.seIntercept), sign_holds: boot.signHolds },
+      wf_halves: val.wfHalves,
       folds: val.folds,
       noise: val.noise,
       train_r2_log: round6(val.trainR2),
@@ -1939,6 +2081,9 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       f_max: round4(oddsRep.fit.table.fMax),
       cohort: oddsRep.fit.table.cohort,
       beta: Object.fromEntries(Object.entries(oddsRep.fit.beta).map(([t, c]) => [t, round6(c)])),
+      b0: round6(oddsRep.fit.b0),
+      mu: Object.fromEntries(Object.entries(oddsRep.fit.mu).map(([t, c]) => [t, round6(c)])),
+      sd: Object.fromEntries(Object.entries(oddsRep.fit.sd).map(([t, c]) => [t, round6(c)])),
       kept_terms: oddsRep.keptTerms,
       ablation: oddsRep.ablation,
       tenfold: oddsRep.tenfold,
@@ -1954,6 +2099,33 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     implied_total_usd: impliedTotal,
     rows,
     ledger,
+    priced_peers: snapshot.protocols
+      .filter((p) => groupOf.get(p.slug)!.group === 'priced-comp')
+      .map((p) => {
+        const curveSays = predictMcap(val.fit, p, snapshot.as_of, placebo);
+        const loo = val.looPredBySlug.get(p.slug);
+        return {
+          slug: p.slug,
+          name: p.name,
+          category: catOf(p),
+          tvl_usd: p.tvl_usd,
+          mcap_usd: p.mcap_usd!,
+          curve_says_usd: Math.round(curveSays),
+          paid_curve: round4(p.mcap_usd! / curveSays),
+          loo_miss_x: loo === undefined ? null : round4(Math.exp(Math.abs(Math.log(loo) - Math.log(p.mcap_usd!)))),
+          dated: loo !== undefined,
+        };
+      })
+      .sort((x, y) => y.tvl_usd - x.tvl_usd || (x.slug < y.slug ? -1 : 1)),
+    never_ranked: snapshot.protocols
+      .filter((p) => groupOf.get(p.slug)!.group.startsWith('out-'))
+      .sort((x, y) => y.tvl_usd - x.tvl_usd || (x.slug < y.slug ? -1 : 1))
+      .slice(0, 6)
+      .map((p) => ({ name: p.name, tvl_usd: p.tvl_usd, group: groupOf.get(p.slug)!.group })),
+    exit_context: {
+      fall_pct: 17,
+      share_pct: round4((snapshot.protocols.filter((p) => (p.change_7d ?? 0) <= -17).length / snapshot.protocols.length) * 100),
+    },
   };
   return { board, radar };
 }
