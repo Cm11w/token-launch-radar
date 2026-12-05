@@ -1,4 +1,4 @@
-// Launch Radar model (radar-9): one snapshot in, a ranked farm board plus a priced ledger out.
+// Launch Radar model (radar-10): one snapshot in, a ranked farm board plus a priced ledger out.
 //
 // Two fitted models, both estimated from the snapshot's own rows and both validated held-out twice
 // before any number is trusted:
@@ -60,7 +60,7 @@ export interface Snapshot {
   watchlist: string[];
 }
 
-export const MODEL_VERSION = 'radar-9';
+export const MODEL_VERSION = 'radar-10';
 const IMPLIED_CAP = 100_000_000_000;
 const DAY_MS = 86_400_000;
 const BOOTSTRAP_N = 200;
@@ -80,7 +80,7 @@ export type Group =
 
 export type Lane = 'prime' | 'early' | 'priced' | 'aside';
 export type Tier = 'watchlist' | 'off-list' | 'early';
-export type Verdict = 'FARM' | 'MARGINAL' | 'SKIP';
+export type Verdict = 'FARM' | 'WAIT' | 'MARGINAL' | 'SKIP';
 
 /** One row of board.json: the ranked board's row. */
 export interface BoardRow {
@@ -195,6 +195,10 @@ export interface RadarRow {
   age_unknown: boolean;
   odds_parts: { label: string; contribution: number }[];
   odds_raw: Record<string, number>;
+  g_now: number;
+  g_max: number;
+  odds_terms: { t: string; c: number; x: number; z: number; k: number }[];
+  val_terms: { t: string; c: number; x: number; k: number }[];
   odds_12wk: number;
   odds_1y: number;
   typical_wait_years: number | null;
@@ -275,7 +279,7 @@ export interface RadarData {
     train_n: number;
     watchlist: number;
     tiers: { watchlist: number; off_list: number; early: number };
-    verdicts: { farm: number; marginal: number; skip: number };
+    verdicts: { farm: number; wait: number; marginal: number; skip: number };
   };
   valuation: {
     intercept_global: number;
@@ -329,7 +333,7 @@ export interface RadarData {
   implied_total_usd: number;
   rows: RadarRow[];
   ledger: LedgerRow[];
-  priced_peers: { slug: string; name: string; category: string; tvl_usd: number; mcap_usd: number; curve_says_usd: number; paid_curve: number; loo_miss_x: number | null; dated: boolean }[];
+  priced_peers: { slug: string; name: string; category: string; tvl_usd: number; mcap_usd: number; curve_says_usd: number; paid_curve: number; loo_miss_x: number | null; loo_usd: number | null; dated: boolean }[];
   never_ranked: { name: string; tvl_usd: number; group: string }[];
   exit_context: { fall_pct: number; share_pct: number };
 }
@@ -1497,7 +1501,7 @@ export function economics(p: SnapshotProtocol, ifLaunches: number, implied: numb
   };
 }
 
-/** The costed verdict: FARM must beat the T-bill and $25 an hour with odds and peers behind it. */
+/** The costed verdict: FARM must beat the T-bill and $25 an hour with odds and peers behind it; WAIT is a positive net whose 7-day fall (−25% < change ≤ −17%) already breached the exit line. */
 export function farmVerdict(p: SnapshotProtocol, econ: Economics, odds: number, peersN: number): { label: Verdict; reason: string } {
   const change = p.change_7d ?? 0;
   const net = econ.net_usd;
@@ -1514,6 +1518,12 @@ export function farmVerdict(p: SnapshotProtocol, econ: Economics, odds: number, 
   }
   if (change <= -25) {
     return { label: 'SKIP', reason: `TVL fell ${Math.abs(change).toFixed(1)}% in 7 days — farming into an exit buys snapshots of a shrinking protocol. Wait for the fall to stop.` };
+  }
+  if (change <= -17) {
+    return {
+      label: 'WAIT',
+      reason: `Net ${money(net)} is positive, but TVL fell ${Math.abs(change).toFixed(1)}% in 7 days — past the −17% exit line, short of the −25% SKIP line. Wait for the fall to stop (TVL back above $${econ.exit_tvl_usd.toLocaleString('en-US')}) before depositing.`,
+    };
   }
   const binding =
     net <= econ.tbill_usd
@@ -1665,8 +1675,9 @@ function stepString(step: PlanStep, gas: number): string {
 
 /**
  * A protocol's 10-step farm plan, derived only from its own record, the fitted odds and the costed
- * verdict. A SKIP verdict turns the plan into a watch plan: a $50 test proves the exit on day 1,
- * no main deposit follows, and the recheck trigger is named instead.
+ * verdict. A SKIP or WAIT verdict turns the plan into a watch plan: a $50 test proves the exit on
+ * day 1, no main deposit follows, and the recheck trigger is named instead (for WAIT, TVL back
+ * above the −17% exit level).
  */
 export function farmSteps(p: SnapshotProtocol, econ: Economics, verdict: Verdict, exitSharePct = 0): string[] {
   const chain = econ.farm_chain;
@@ -1682,17 +1693,17 @@ export function farmSteps(p: SnapshotProtocol, econ: Economics, verdict: Verdict
       : chain === 'Solana'
         ? `withdraw SOL and USDC from a major exchange straight to Solana, then move $${deposit.toLocaleString('en-US')} to the farming wallet`
         : `withdraw from a major exchange directly to ${chain} if it supports the network, otherwise bridge $${deposit.toLocaleString('en-US')} through a large, audited bridge, then move it to the farming wallet`;
-  const steps: PlanStep[] =
-    verdict === 'SKIP'
-      ? [
-          { when: 'Day 0', name: 'SETUP', text: `Set up a fresh wallet, fund it with ${chain} gas (the protocol's cheapest chain) and $50 of test capital, and keep the seed phrase offline. The verdict is SKIP, so this plan proves the exit instead of farming.`, minutes: 10, tx: 1 },
+  const watch = verdict === 'SKIP' || verdict === 'WAIT';
+  const steps: PlanStep[] = watch
+    ? [
+          { when: 'Day 0', name: 'SETUP', text: `Set up a fresh wallet, fund it with ${chain} gas (the protocol's cheapest chain) and $50 of test capital, and keep the seed phrase offline. The verdict is ${verdict}, so this plan proves the exit instead of farming.`, minutes: 10, tx: 1 },
           { when: 'Day 0', name: 'VERIFY', text: `Open defillama.com/protocol/${p.slug} and match the contract addresses against the protocol's own site and official accounts. Never sign anything sent by DM or a lookalike claim page.`, minutes: 5, tx: 0 },
           { when: 'Day 0', name: 'FUND', text: `Move only the $50 test amount in: ${fundRoute.replace(`$${deposit.toLocaleString('en-US')}`, '$50')}. The main $${deposit.toLocaleString('en-US')} deposit stays out while the verdict stands.`, minutes: 10, tx: 2 },
-          { when: 'Day 1', name: 'RISK', text: `Name the risk before any deposit: ${riskFor(p)}. With a SKIP verdict the test position is the whole exposure.`, minutes: 10, tx: 0 },
+          { when: 'Day 1', name: 'RISK', text: `Name the risk before any deposit: ${riskFor(p)}. With a ${verdict} verdict the test position is the whole exposure.`, minutes: 10, tx: 0 },
           { when: 'Day 1', name: 'CORE', text: `Run the core action once at test size: ${book.primary.replace(`$${deposit}`, '$50')} Then withdraw it the same day to prove the exit works end to end.`, minutes: 15, tx: 3 },
-          { when: 'Day 7', name: 'DEEPEN', text: `Do not deepen. Re-read the verdict reason and check whether the binding number (net, odds, peers or trend) has moved; deepening waits for a FARM or MARGINAL reading.`, minutes: 10, tx: 0 },
+          { when: 'Day 7', name: 'DEEPEN', text: verdict === 'WAIT' ? `Do not deepen while TVL is falling. Deepening waits until the 7-day change rises back above −17% and the verdict reads FARM or MARGINAL again.` : `Do not deepen. Re-read the verdict reason and check whether the binding number (net, odds, peers or trend) has moved; deepening waits for a FARM or MARGINAL reading.`, minutes: 10, tx: 0 },
           { when: 'Weeks 1–12', name: 'CADENCE', text: `Once a week, check TVL and protocol activity without adding capital. One look a week is enough to catch the recheck trigger.`, minutes: 60, tx: 0 },
-          { when: 'Weekly', name: 'WATCH', text: `Recheck trigger: reconsider only if the modelled net turns positive against the T-bill, TVL stops falling, or a priced peer appears in the category. Withdraw the test funds at once if withdrawals pause.`, minutes: 60, tx: 0 },
+          { when: 'Weekly', name: 'WATCH', text: verdict === 'WAIT' ? `Recheck trigger: reconsider when TVL prints back above ${exit} and the 7-day change is above −17% again — the fall has stopped. Withdraw the test funds at once if withdrawals pause.` : `Recheck trigger: reconsider only if the modelled net turns positive against the T-bill, TVL stops falling, or a priced peer appears in the category. Withdraw the test funds at once if withdrawals pause.`, minutes: 60, tx: 0 },
           { when: 'Day 1', name: 'RECORD', text: `Log the test deposit and withdrawal: dates, hashes and USD amounts, plus a tax note for the jurisdiction you file in. Keep the log even though the position is closed.`, minutes: 10, tx: 0 },
           { when: 'Week 12', name: 'CLAIM/EXIT', text: `Review at week 12: if the verdict has flipped, restart from SETUP at full size; if not, leave the wallet empty. Never pay to claim, and claim only from the link the protocol itself publishes.`, minutes: 15, tx: 1 },
         ]
@@ -1909,6 +1920,23 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       ...oddsRep.keptTerms.map((t) => ({ label: oddsTermLabels[t]!, contribution: round4(oddsRep.fit.beta[t]! * ((raw[t]! - oddsRep.fit.mu[t]!) / oddsRep.fit.sd[t]!)) })),
     ];
     const horizon = horizonOdds(oddsRep.fit, p, snapshot.as_of, oddsRep.placebo);
+    // Detail tables read the fit back term by term: valuation ln contributions from the same
+    // coefficients predictFactors multiplies, odds logit parts from the same standardised fit
+    // gOf sums. Display only — no number here feeds the fit.
+    const lnTvl = Math.log(p.tvl_usd);
+    const valTerms: RadarRow['val_terms'] = [
+      { t: 'intercept', c: round6(val.fit.a), x: 1, k: round6(val.fit.a) },
+      { t: 'size', c: round6(val.fit.b), x: round6(lnTvl), k: round6(val.fit.b * lnTvl) },
+      ...Object.entries(val.fit.coefs).map(([t, c]) => {
+        const x = termValue(t, p, snapshot.as_of, placebo);
+        return { t, c: round6(c), x: round6(x), k: round6(c * x) };
+      }),
+      { t: 'category', c: row.model.category_offset, x: row.model.category_peers_n, k: row.model.category_offset },
+    ];
+    const oddsTerms: RadarRow['odds_terms'] = oddsRep.keptTerms.map((t) => {
+      const z = (raw[t]! - oddsRep.fit.mu[t]!) / oddsRep.fit.sd[t]!;
+      return { t, c: round6(oddsRep.fit.beta[t]!), x: round6(raw[t]!), z: round6(z), k: round6(oddsRep.fit.beta[t]! * z) };
+    });
     const be = breakEvens(
       p,
       {
@@ -1968,6 +1996,10 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       age_unknown: age === null,
       odds_parts: parts,
       odds_raw: Object.fromEntries(Object.entries(raw).map(([t, v]) => [t, round6(v)])),
+      g_now: round6(gOf(oddsRep.fit, p, snapshot.as_of, oddsRep.placebo)),
+      g_max: round6(gAtAge(oddsRep.fit, p, snapshot.as_of, oddsRep.placebo, 4)),
+      odds_terms: oddsTerms,
+      val_terms: valTerms,
       odds_12wk: horizon.odds12wk,
       odds_1y: horizon.odds1y,
       typical_wait_years: horizon.waitYears,
@@ -2050,6 +2082,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       tiers: { watchlist: count('watchlist'), off_list: count('off-list'), early: count('early') },
       verdicts: {
         farm: rows.filter((r) => r.verdict === 'FARM').length,
+        wait: rows.filter((r) => r.verdict === 'WAIT').length,
         marginal: rows.filter((r) => r.verdict === 'MARGINAL').length,
         skip: rows.filter((r) => r.verdict === 'SKIP').length,
       },
@@ -2113,6 +2146,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
           curve_says_usd: Math.round(curveSays),
           paid_curve: round4(p.mcap_usd! / curveSays),
           loo_miss_x: loo === undefined ? null : round4(Math.exp(Math.abs(Math.log(loo) - Math.log(p.mcap_usd!)))),
+          loo_usd: loo === undefined ? null : Math.round(loo),
           dated: loo !== undefined,
         };
       })
