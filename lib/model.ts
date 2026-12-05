@@ -1,4 +1,4 @@
-// Launch Radar model (radar-10): one snapshot in, a ranked farm board plus a priced ledger out.
+// Launch Radar model (radar-11): one snapshot in, a ranked farm board plus a priced ledger out.
 //
 // Two fitted models, both estimated from the snapshot's own rows and both validated held-out twice
 // before any number is trusted:
@@ -60,7 +60,7 @@ export interface Snapshot {
   watchlist: string[];
 }
 
-export const MODEL_VERSION = 'radar-10';
+export const MODEL_VERSION = 'radar-11';
 const IMPLIED_CAP = 100_000_000_000;
 const DAY_MS = 86_400_000;
 const BOOTSTRAP_N = 200;
@@ -206,6 +206,8 @@ export interface RadarRow {
   clears25_usd: number | null;
   breakeven_launch_usd: number | null;
   peers: Peer[];
+  how: [string, string, string][];
+  how_note: string;
   risk_notes: string[];
   farm_steps: string[];
   verdict: Verdict;
@@ -328,6 +330,7 @@ export interface RadarData {
     totals: { allocated_usd: number; modelled_drop_usd: number; fees_usd: number; net_usd: number; hours: number; net_per_hour: number; tbill_budget_usd: number };
   };
   accounting: { label: string; count: number; detail: string }[];
+  brief: [string, string][];
   integrity: { label: string; pass: boolean; detail: string }[];
   seal: string;
   implied_total_usd: number;
@@ -1692,7 +1695,7 @@ export function farmSteps(p: SnapshotProtocol, econ: Economics, verdict: Verdict
       ? `withdraw USDC from a major exchange straight to Ethereum mainnet (no bridge needed), then move $${deposit.toLocaleString('en-US')} to the farming wallet`
       : chain === 'Solana'
         ? `withdraw SOL and USDC from a major exchange straight to Solana, then move $${deposit.toLocaleString('en-US')} to the farming wallet`
-        : `withdraw from a major exchange directly to ${chain} if it supports the network, otherwise bridge $${deposit.toLocaleString('en-US')} through a large, audited bridge, then move it to the farming wallet`;
+        : `withdraw from a major exchange to ${chain} (bridge $${deposit.toLocaleString('en-US')} via a large audited bridge if needed), then move it to the farming wallet`;
   const watch = verdict === 'SKIP' || verdict === 'WAIT';
   const steps: PlanStep[] = watch
     ? [
@@ -1708,16 +1711,16 @@ export function farmSteps(p: SnapshotProtocol, econ: Economics, verdict: Verdict
           { when: 'Week 12', name: 'CLAIM/EXIT', text: `Review at week 12: if the verdict has flipped, restart from SETUP at full size; if not, leave the wallet empty. Never pay to claim, and claim only from the link the protocol itself publishes.`, minutes: 15, tx: 1 },
         ]
       : [
-          { when: 'Day 0', name: 'SETUP', text: `Fresh hardware-backed wallet holding only farm funds; fund it with ${chain} gas (the protocol's cheapest chain), seed phrase written offline and never typed into a website, and prove the route with a $10 test transaction first.`, minutes: 10, tx: 1 },
-          { when: 'Day 0', name: 'VERIFY', text: `Open defillama.com/protocol/${p.slug}; match contract addresses against the protocol's own site and official accounts. Never sign from a DM or a lookalike claim page.`, minutes: 5, tx: 0 },
-          { when: 'Day 0', name: 'FUND', text: `Fund the position: ${fundRoute}. Entry gate: do not start if TVL has fallen more than 20% since the snapshot — re-read the verdict first. Keep the gas token topped up so a weekly action never waits on a refill.`, minutes: 10, tx: 2 },
-          { when: 'Day 1', name: 'RISK', text: `Name the risk first: ${riskFor(p)}. Size stays at the stated deposit; the WATCH exit rule is set now, not after a fall.`, minutes: 10, tx: 0 },
-          { when: 'Day 1', name: 'CORE', text: `${book.primary} The $${deposit.toLocaleString('en-US')} deposit is ${sharePct}% of its ${tvlM} TVL; at a 7% drop share the modelled drop is $${econ.modelled_drop_usd.toFixed(2)} against $${econ.fees_usd.toFixed(2)} of fees.`, minutes: 15, tx: 3 },
+          { when: 'Day 0', name: 'SETUP', text: `Fresh hardware-backed wallet holding only farm funds; fund it with ${chain} gas, seed phrase offline and never typed into a website. Prove the route with a $10 test first.`, minutes: 10, tx: 1 },
+          { when: 'Day 0', name: 'VERIFY', text: `Open defillama.com/protocol/${p.slug}; match contracts against the protocol's own site and accounts. Never sign from a DM or lookalike page.`, minutes: 5, tx: 0 },
+          { when: 'Day 0', name: 'FUND', text: `Fund the position: ${fundRoute}. Entry gate: do not start if TVL fell >20% since the snapshot. Keep gas topped up.`, minutes: 10, tx: 2 },
+          { when: 'Day 1', name: 'RISK', text: `Name the risk first: ${riskFor(p)}. Size stays at the stated deposit; set the WATCH exit now.`, minutes: 10, tx: 0 },
+          { when: 'Day 1', name: 'CORE', text: `${book.primary} The $${deposit.toLocaleString('en-US')} deposit is ${sharePct}% of its ${tvlM} TVL; at a 7% drop share the modelled drop is $${econ.modelled_drop_usd.toFixed(2)} vs $${econ.fees_usd.toFixed(2)} fees.`, minutes: 15, tx: 3 },
           { when: 'Day 7', name: 'DEEPEN', text: book.secondary, minutes: 10, tx: 2 },
-          { when: 'Weeks 1–12', name: 'CADENCE', text: `Once a week for 12 weeks, ${book.weekly}. One real action a week beats ten in one day: snapshots weeks apart separate a user from a sybil.`, minutes: 60, tx: 12 },
-          { when: 'Weekly', name: 'WATCH', text: `Exit rule: withdraw if TVL prints below ${exit} (17% under the snapshot level — a fall only ${exitSharePct.toFixed(1)}% of this snapshot's protocols had in their last 7 days) or withdrawals pause. Check weekly; act the same day it triggers.`, minutes: 60, tx: 0 },
-          { when: 'Day 1', name: 'RECORD', text: `Farm log from the first transaction: dates, hashes, USD amounts, plus a tax note for your jurisdiction. The log makes the week-12 review honest.`, minutes: 10, tx: 0 },
-          { when: 'Week 12', name: 'CLAIM/EXIT', text: `Week-12 review against the log: claim only from the protocol's own published link, never pay to claim. Unwind in reverse if TVL fell by more than a third since entry; else extend the cadence.`, minutes: 15, tx: 3 },
+          { when: 'Weeks 1–12', name: 'CADENCE', text: `Once a week for 12 weeks, ${book.weekly}. One real action a week beats ten in one day.`, minutes: 60, tx: 12 },
+          { when: 'Weekly', name: 'WATCH', text: `Exit rule: withdraw if TVL prints below ${exit} (17% under snapshot; only ${exitSharePct.toFixed(1)}% of protocols fell that far in 7 days) or withdrawals pause. Act the same day.`, minutes: 60, tx: 0 },
+          { when: 'Day 1', name: 'RECORD', text: `Farm log from day one: dates, hashes, USD amounts, tax note. The log makes the week-12 review honest.`, minutes: 10, tx: 0 },
+          { when: 'Week 12', name: 'CLAIM/EXIT', text: `Week-12 review against the log: claim only from the protocol's own link, never pay to claim. Unwind if TVL fell by more than a third since entry; else extend.`, minutes: 15, tx: 3 },
         ];
   return steps.map((s) => stepString(s, gas));
 }
@@ -1958,6 +1961,19 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       row.implied_value_usd,
       row.odds,
     );
+    const full = (v: number): string => `$${Math.round(v).toLocaleString('en-US')}`;
+    const compact = (v: number): string => (v >= 1e9 ? `$${(v / 1e9).toFixed(2)}B` : v >= 1e6 ? `$${(v / 1e6).toFixed(1)}M` : v >= 1e3 ? `$${(v / 1e3).toFixed(1)}k` : `$${v.toFixed(2)}`);
+    const mult = row.model.size_curve_usd / row.tvl_usd;
+    const notUsed = val.ablation.filter((a) => !a.kept && a.term !== 'flat').map((a) => `${a.term} (LOO ×${a.loo_miss.toFixed(2)}, WF ×${a.wf_miss.toFixed(2)})`).join('; ');
+    const how: RadarRow['how'] = [
+      ['TVL', `DefiLlama snapshot ${snapshot.as_of}`, full(row.tvl_usd)],
+      ['Size curve', `fitted on ${train.length} dated peers; at this TVL the curve pays ×${mult.toFixed(2)} of TVL. Held-out miss ×${val.loo.miss_x.toFixed(2)} leave-one-out, ×${val.wf.miss_x.toFixed(2)} walk-forward, vs a flat multiple ×${val.flat.loo_miss.toFixed(2)}/×${val.flat.wf_miss.toFixed(2)}.`, `×${mult.toFixed(2)} ${compact(row.model.size_curve_usd)}`],
+      ['Curvature', `value grows slower than TVL, so big pools buy thinner slices; slope sign holds in ${boot.signHolds.slope_pct.toFixed(1)}% of refits.`, `×${row.model.term_factor.toFixed(2)}`],
+      [`Category · ${row.category ?? 'Other'}`, `${row.model.category_peers_n} dated peers, shrunk by ridge ${val.shrinkK}; kept only because it lowers both held-out misses.`, `×${row.model.category_factor.toFixed(2)}`],
+      ['= Value if a token launches', 'half of held-out caps fall inside the P25–P75 band printed above.', full(row.if_launches_usd)],
+      ['Token odds', `its peers' record through age, family, size and 7-day growth; Brier ${oddsRep.tenfold.brier.toFixed(3)} ten-fold vs base ${oddsRep.tenfold.base_brier.toFixed(3)}, walk-forward ${oddsRep.wf.brier.toFixed(3)} vs ${oddsRep.wf.base_brier.toFixed(3)}. Ever ${Math.round(row.odds * 100)}% · 12 wk ${Math.round(horizon.odds12wk * 100)}% · 1 yr ${Math.round(horizon.odds1y * 100)}%.`, `×${row.odds.toFixed(2)}`],
+      ['= Implied value', `rank #${row.rank} of ${board.length}, range ${row.rank_lo}–${row.rank_hi} across refits.`, full(row.implied_value_usd)],
+    ];
     return {
       rank: row.rank,
       slug: row.slug,
@@ -2007,6 +2023,8 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       clears25_usd: be.clears25,
       breakeven_launch_usd: be.launchUsd,
       peers: peersFor(p, train, val.looPredBySlug),
+      how,
+      how_note: `Tested, not used in value: ${notUsed} — they fail held-out, so they enter through the odds instead.`,
       risk_notes: riskNotes(p, row.age_days, row.model.category_peers_n, row.odds),
       farm_steps: row.farm_steps,
       verdict: row.verdict,
@@ -2127,6 +2145,12 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     },
     farm_book: farmBook(rows, 25000),
     accounting,
+    brief: [
+      ['Working radar', `watchlist ${board.filter((r) => r.tier === 'watchlist').length} of ${snapshot.watchlist.length} ranked plus ${board.length - board.filter((r) => r.tier === 'watchlist').length} more pre-token protocols; the table is board.json (checksum ${seal}), ${recomputed}/${board.length} rows recomputed in the browser, 0 protocol names in the model code.`],
+      ['Value model', `size curve, curvature and category each kept only if they lower both held-out misses on ${train.length} dated peers (LOO ×${val.loo.miss_x.toFixed(2)}, WF ×${val.wf.miss_x.toFixed(2)}); token odds from the peers' record (${oddsRep.datedN} dated, Brier ${oddsRep.tenfold.brier.toFixed(3)} vs base ${oddsRep.tenfold.base_brier.toFixed(3)}). Bridges, wrapped and staked forms of traded tokens are never ranked.`],
+      ['Farm plans', `${board.length} plans of 10 steps, each with day, cost, minutes and transactions; verdicts are net of fees against the T-bill and $25/h, with break-evens and a TVL exit rule.`],
+      ['The page', `${board.length} sortable rows, verdict/tier/category/chain filters and ⌘K search, a detail view for every protocol, CSV/JSON export, static and offline.`],
+    ],
     integrity,
     seal,
     implied_total_usd: impliedTotal,
