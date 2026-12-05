@@ -1,4 +1,4 @@
-// Launch Radar (radar-10) — every value term fitted and tested held-out twice, token odds from
+// Launch Radar (radar-11) — every value term fitted and tested held-out twice, token odds from
 // the peers' record, blind-price check, costed FARM/WAIT/MARGINAL/SKIP verdicts. Token-radar-01.
 //
 // The program reads the sealed snapshot from /input/snapshot.json (or --input <file|dir>), fits the

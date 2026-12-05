@@ -6,7 +6,7 @@
 
 Entry for make.fun's **token-radar-01** ("Build the best token launch radar"). Launch Radar prices
 every pre-token protocol in the sealed snapshot (2026-11-14, 758 protocols) against the market's
-own priced peers. Model **radar-10** splits the question in two (same fitted models as radar-9; radar-10 adds the WAIT verdict and term-by-term detail views): *what would a token be worth if it
+own priced peers. Model **radar-11** splits the question in two (same fitted models as radar-10; radar-11 is a presentation revision modelled on the top-ranked entries): *what would a token be worth if it
 launches* (a fitted size curve with a curvature term and a category ridge, tested held-out twice
 on the dated traded peers) and *how likely is a token at all* (the peers' own record of running tokenless before
 recording one). **Implied value = value if it launches × token odds**, and the board of **198**
@@ -14,6 +14,14 @@ pre-token protocols is ranked by that product. Every row is then priced **net of
 gas on the protocol's cheapest chain, hands-on hours, a T-bill benchmark — before it is
 recommended, and carries a 10-step farm plan. All 758 snapshot protocols sit in exactly one of
 nine accounting groups; nothing is silently dropped.
+
+Radar-11 keeps every fitted number from radar-10 and rebuilds how the evidence is shown. Each
+detail view now opens with a hero panel carrying the implied value as one large figure, followed
+by a plain-language "How the figure is made" walk from TVL through the size curve, curvature,
+category factor and token odds to the implied value. The board opens with a one-sentence summary
+and a green check strip recomputing the table in the browser, the method view adds a "Checked
+against the brief" panel, and every farm plan is numbered with COST and TIME pills; ⌘K jumps to
+the board search.
 
 ## Coverage: nine groups, 758 protocols
 
