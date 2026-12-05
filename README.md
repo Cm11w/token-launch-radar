@@ -6,7 +6,7 @@
 
 Entry for make.fun's **token-radar-01** ("Build the best token launch radar"). Launch Radar prices
 every pre-token protocol in the sealed snapshot (2026-11-14, 758 protocols) against the market's
-own priced peers. Model **radar-9** splits the question in two: *what would a token be worth if it
+own priced peers. Model **radar-10** splits the question in two (same fitted models as radar-9; radar-10 adds the WAIT verdict and term-by-term detail views): *what would a token be worth if it
 launches* (a fitted size curve with a curvature term and a category ridge, tested held-out twice
 on the dated traded peers) and *how likely is a token at all* (the peers' own record of running tokenless before
 recording one). **Implied value = value if it launches × token odds**, and the board of **198**
@@ -88,7 +88,7 @@ both misses, so they are kept and the final fit uses that population. Growth, ag
 fail the both-tests rule on the dated population — they enter through the token odds instead,
 where they survive; the placebo control (another peer's growth, slug rotation +37) does not
 help, as required. No board protocol's name appears anywhere in the entry source; the build
-counts them (0 of 198) and prints the check in the integrity strip.
+counts them (0 of 198) and prints the check in the self-check line and the method view.
 
 **Is the printed range honest?** Bands come from the pooled leave-one-out + walk-forward residual
 quantiles (P25–P75 and P10–P90 on the if-launches value, scaled by odds), then re-measured per
@@ -151,8 +151,9 @@ Final odds: ten-fold Brier **0.185** vs base 0.247 (AUC 0.789, 73% called right 
 threshold); walk-forward **0.219** vs base 0.369 (AUC 0.656, 62% called right). Calibration by
 predicted quintile tracks the observed share (20%→17%, 41%→40%, 57%→57%, 73%→78%, 89%→87%).
 Odds are the peers' record, **not a forecast** — the dashboard and this README say so wherever
-odds appear. Each detail view breaks the odds into their logit contributions (survival base, age,
-family, size, growth).
+odds appear. Each detail view breaks the odds into their logit contributions (intercept, age,
+family, size, growth) and the value into its ln contributions (intercept, size curve,
+curvature, category offset).
 
 ## Net of fees: verdicts, plans, farm book
 
@@ -175,9 +176,14 @@ there, and the hurdle is decomposed in dollars (fees + T-bill + time at $25/hour
 - **FARM** iff net > T-bill AND net/hour ≥ $25 AND odds ≥ 50% AND ≥2 dated traded peers AND 7-day
   change > −15%.
 - **SKIP** iff net ≤ 0 OR 7-day change ≤ −25%.
+- **WAIT** iff net > 0 AND −25% < 7-day change ≤ −17% — the fall already breached the −17% exit
+  line, so the row gets the watch plan until TVL prints back above the exit level.
 - **MARGINAL** otherwise — each row naming its binding number.
 
-On this snapshot: **FARM 34 · MARGINAL 152 · SKIP 12**. The board's top five by implied value —
+On this snapshot: **FARM 34 · WAIT 5 · MARGINAL 147 · SKIP 12**. The five WAIT rows (Defi Saver
+Asset Management at rank 12, −19.6%, plus Zircuit Staking, STRATO CDP, Monarq and Nucleus) all
+net positive at $5,000 but fell past the exit line in the snapshot week; WAIT is carved out of
+MARGINAL, so FARM, SKIP, every implied value and the farm book are unchanged from radar-9. The board's top five by implied value —
 Sentora Curator ($28.8M), Steakhouse Financial ($28.3M), Gauntlet ($22.4M), Nonce Capital
 ($20.7M), Bittensor dTAO ($19.0M) — are not farms: a $5,000 deposit into billions of TVL buys
 too small a share for the modelled drop to beat a T-bill (Sentora nets $2.43 after $1.23 of
@@ -202,8 +208,9 @@ action, a weekly cadence, the exit rule, a farm log, and a week-12 claim review.
 its cost, time and transaction count, and the numbers are the row's own: CORE names the deposit's
 share of TVL and the modelled drop against fees, FUND sets an entry gate (do not start if TVL has
 fallen more than 20% since the snapshot), and WATCH puts the −17% exit in context (the share of
-snapshot protocols that fell that far in their last 7 days). SKIP rows get the watch variant: a $50 test that proves the
-exit on day 1, capital undeposited, and the re-check trigger that would change the verdict. Each
+snapshot protocols that fell that far in their last 7 days). SKIP and WAIT rows get the watch variant: a $50 test that proves the
+exit on day 1, capital undeposited, and the re-check trigger that would change the verdict (for
+WAIT, TVL back above the −17% exit level with the 7-day change above −17% again). Each
 detail view also lists the **8 nearest dated priced peers** (same category first by |Δlog TVL|)
 with their held-out model multiple and miss. Lending, yield and curator plans open with a $100
 test deposit and size up once it settles.
@@ -214,31 +221,44 @@ Static, offline, no network calls; it renders `data.js` and **recomputes every i
 the stored coefficients** (198/198 match board.json exactly; seal `e95ce550` recomputed in the
 browser). Hash routes: `#board`, `#detail=<slug>`, `#peers`, `#method`, `#farmbook`.
 
-- Six KPI cards, each tagged with the functions that produce it (`fitValuation()`, `oddsOf()`,
+- Seven KPI cards, each tagged with the functions that produce it (`fitValuation()`, `oddsOf()`,
   `farmVerdict()`, …): walk-forward miss ×2.34 (vs ×5.13 flat), range honesty 55% · 76%, odds
-  Brier 0.185 vs 0.247, terms survived (value 3 of 7 · odds 4 of 6), worth farming 34 of 198,
-  watchlist 40/40. The fitted equation itself is printed under the cards.
-- Protocol-accounting bar over all nine groups with an integrity strip (758 accounted, ranks
-  1–198, values never rise, totals equal $1,194,867,025, 198/198 recomputed, checksum, placebo,
-  noise control, coverage, 0 of 198 board names in the code) — and the largest protocols that are
-  never ranked, named with their TVL (Bybit $13.82B, Bitfinex $12.57B, Robinhood $12.17B, WBTC
-  $7.91B, Binance staked ETH $7.45B, Coinbase Bridge $7.23B), set aside by the group rules.
+  Brier 0.185 vs 0.247, terms survived (value 3 of 7 · odds 4 of 6), worth farming 34 of 198
+  (5 wait, 147 marginal, 12 skip), watchlist 40/40, and a blind-price scatter — each dated peer's
+  leave-one-out price against its real cap, log–log with a ×3 band. The fitted equation itself is
+  printed under the cards.
+- Protocol-accounting bar over all nine groups with a one-line self-check (11/11 pass, 198/198
+  recomputed, checksum `e95ce550` = board.json, 0 board names in the code; the full integrity
+  list lives in the method view) — and the largest protocols that are never ranked, named with
+  their TVL (Bybit $13.82B, Bitfinex $12.57B, Robinhood $12.17B, WBTC $7.91B, Binance staked
+  ETH $7.45B, Coinbase Bridge $7.23B), set aside by the group rules.
 - Out-of-sample evidence panel: both ablation tables (each term with its gain against the flat
   baseline), the range-honesty table, bootstrap sign-holds and the walk-forward halves.
-- Live scenario controls — verdict and tier tabs, deposit ($5k fixed by default, or plan size,
-  $1k, $10k), drop-share slider 1–20%, horizon slider 4–26 weeks, search, category, chain, and a
-  net-per-hour sort — re-running net and verdict for every row under the same rule; compare up to
-  3 protocols; CSV and JSON export.
+- Live scenario controls — verdict tabs (All / Farm / Wait / Marginal / Skip, each with its live
+  count) and tier tabs, deposit ($5k fixed by default, or plan size, $1k, $10k), drop-share
+  slider 1–20%, horizon slider 4–26 weeks, search (**⌘K / Ctrl+K** focuses it from any view), category, chain, and a net-per-hour sort —
+  re-running net and verdict (WAIT included) for every row under the same rule; compare up to 3
+  protocols; CSV and JSON export.
 - Board table: rank with bootstrap range (defined in the header), tier chips, a mini plan per row
-  (steps · hands-on hours · pays-from deposit), odds bars, value if it launches, implied with
-  P25–P75, verdict with net of fees, net per hour — under a farm-first strip naming the three
-  best net-per-hour rows at the current scenario.
-- Detail view: how the figure is made (every factor with its held-out miss), odds parts, nearest
-  dated traded peers, farm verdict with the farm chain, break-evens in dollars, the hurdle
-  decomposed (fees + T-bill + time), a verdict-coloured pick-a-cell matrix, timing (12-week and
+  (steps · hands-on hours · pays-from deposit), odds bars with the signed logit drivers under
+  each bar (+age −size +growth, read off the fitted odds parts), value if it launches, implied
+  with P25–P75, verdict chip (WAIT in blue, with its **re-entry distance**: the TVL rise, from the 7-day change, that lifts it back above the −17% exit line — Defi Saver +3.2%, Nucleus +9.6%) with net of fees, net per hour — under three
+  farm-first cards naming the best net-per-hour rows at the current scenario.
+- Detail view: five KPI cards (implied with P25–P75, if-it-launches, token odds, TVL · 7d, farm
+  verdict at $5K with net/hour) and a one-line takeaway (implied = if-it-launches × odds · rank · verdict net/hour), then the figure term by term — **1 · Value**: a
+  TERM / COEFFICIENT / INPUT / LN CONTRIBUTION table (intercept, size curve, curvature, category
+  offset) summing to ln(value); **2 · Token odds**: the logit table (intercept, age, family,
+  size, growth; coefficient × standardised input = contribution) with G = σ(logit), G(4yr) and
+  odds = (G(4yr) − G)/(1 − G), clamped 2–97%; **3 · Implied** = value × odds with rank. Beside
+  the tables, an **on-the-size-curve plot** (TVL → · cap ↑, log–log with dollar axis labels: dated peers blue, undated amber, the 8 nearest peers white-ringed to match the table, the fitted curve for the row's category with its P25–P75 band, the protocol ringed at its if-launches value with a drop line to implied) and a **net waterfall** (modelled drop, −fees,
+  −T-bill, −time at $25/h, = excess; pays-from, clears-$25/h-from, break-even launch value,
+  farmer slice and fees-covered share beside it — the waterfall stacks both hurdles, the FARM
+  rule tests them separately, and the page says so). Then nearest dated traded peers, the farm
+  verdict with the farm chain and a verdict-coloured pick-a-cell matrix, timing (12-week and
   1-year odds, typical wait, net if the token lands then, verdict at P25 value), a **what-if
   repricer** (TVL ×0.5–2, 7-day change ±20 points, up to 24 more tokenless months — recomputed
-  from the stored coefficients), and the full 10-step plan on one screen.
+  from the stored coefficients, anchored so the neutral position reproduces board.json exactly),
+  and the full 10-step plan as a WHEN / STEP / COST / TIME / TX table.
 - Priced peers view: all 110 priced comps — curve-says against real cap (log–log, ×3 band), with
   each dated peer's held-out leave-one-out miss; undated comps priced but never fitted on.
 - Method view: size-curve scatter with the fitted line, kept category offsets, cohort F(age),
@@ -260,7 +280,7 @@ Writes `out/board.json`, `out/data.js`, `out/dashboard/`, `out/screenshots/` and
 Open `out/dashboard/index.html` in a browser to use the radar. The same snapshot always produces
 byte-identical `board.json`, `data.js` and `dossier.json` (no randomness, no clock; the bootstrap
 uses a fixed-seed LCG). Runtime is about 2 seconds on this snapshot. Dashboard source totals
-about 62.3 KB (app.css + app.js + index.html), inside the 64 KB dossier budget.
+64,744 bytes (app.css + app.js + index.html), inside the 64 KB dossier budget.
 
 ## Honest limits
 
@@ -283,6 +303,6 @@ never pay to claim.
   bootstrap rank ranges, survival odds with calibration, net-of-fees economics, verdicts, 10-step
   farm plans, farm book, integrity checks, board gate.
 - `vendor/makefun-board.ts` — make.fun's dossier library, copied byte for byte from the kit.
-- `dashboard/` — `index.html`, `app.css`, `app.js` (dark terminal UI, ~62.3 KB total source).
+- `dashboard/` — `index.html`, `app.css`, `app.js` (dark terminal UI, 64,744 bytes total source).
 - `screenshots/` — board, detail (Drakewell, a FARM row), farm book and method views rendered
   from this dashboard on the sealed snapshot.
